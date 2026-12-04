@@ -12,6 +12,7 @@ import sys
 import numpy as np
 from PIL import Image, ImageChops, ImageCms, ImageOps
 from psd_tools import PSDImage
+from psd_tools.api.layers import PixelLayer
 
 from poster import write_artifact
 from psd_export import add_pixel_layer, encode_psd
@@ -194,19 +195,27 @@ def split_rgb(patch: Image.Image, mask: Image.Image, background: np.ndarray) -> 
     return cutout
 
 
-def verify_psd(data: bytes, original: Image.Image, names: list[str]) -> None:
+def verify_psd(data: bytes, original: Image.Image, names: list[str], mask_names: set[str]) -> None:
     result = PSDImage.open(BytesIO(data))
     if result.size != original.size or [layer.name for layer in result] != names or result[0].visible:
         raise ValueError("PSD 回读时画布、中文层名或原图备份不符。")
-    composed = result.composite(force=True).convert("RGBA")
+    # psd-tools 可能也为其他 RGBA 图层生成蒙版，这里只核对显式请求的层。
+    if not mask_names.issubset(layer.name for layer in result if layer.has_mask()):
+        raise ValueError("PSD 回读时可编辑蒙版与分层方案不符。")
+    candidates = [result.composite(force=True).convert("RGBA")]
+    original_alpha = original.getchannel("A")
+    if original_alpha.getextrema()[0] < 255:
+        preview = result.topil()
+        if preview is None or preview.mode != "RGBA":
+            raise ValueError("PSD 合成预览缺少透明通道。")
+        candidates.append(preview)
     white = Image.new("RGBA", original.size, "white")
-    visual = ImageChops.difference(
-        Image.alpha_composite(white, original).convert("RGB"),
-        Image.alpha_composite(white, composed).convert("RGB"),
-    )
-    alpha = ImageChops.difference(original.getchannel("A"), composed.getchannel("A"))
-    if max(high for _, high in visual.getextrema()) > 2 or alpha.getextrema()[1] > 2:
-        raise ValueError("PSD 回读叠合与原图偏差过大，请检查图层遮罩或重叠区域。")
+    reference = Image.alpha_composite(white, original).convert("RGB")
+    for composed in candidates:
+        visual = ImageChops.difference(reference, Image.alpha_composite(white, composed).convert("RGB"))
+        alpha = ImageChops.difference(original_alpha, composed.getchannel("A"))
+        if max(high for _, high in visual.getextrema()) > 2 or alpha.getextrema()[1] > 2:
+            raise ValueError("PSD 回读叠合与原图偏差过大，请检查图层遮罩或重叠区域。")
 
 
 def save_preview(directory: Path, name: str, index: int, pixels: Image.Image) -> None:
@@ -224,7 +233,9 @@ def save_preview(directory: Path, name: str, index: int, pixels: Image.Image) ->
 
 
 def convert_image(source: Path, *, plan: Path | None = None, mask_path: Path | None = None,
-                  review_dir: Path | None = None) -> bytes:
+                  review_dir: Path | None = None, editable_masks: bool = False) -> bytes:
+    if editable_masks and not hasattr(PixelLayer, "create_mask"):
+        raise ValueError('可编辑蒙版需要新版 psd-tools，请安装 "psd-tools>=1.27,<2"。')
     original = load_image(source)
     intrinsic = original.getchannel("A")
     if not intrinsic.getbbox():
@@ -263,10 +274,15 @@ def convert_image(source: Path, *, plan: Path | None = None, mask_path: Path | N
     add_pixel_layer(psd, original, "原图备份", visible=False, trim=False)
     background_name = "其余素材" if transparent else ("背景（修补）" if repaired else "背景")
     add_pixel_layer(psd, remainder, background_name)
+    mask_names = set()
     for spec, pixels in reversed(layers):
-        add_pixel_layer(psd, pixels, spec.name, origin=spec.box[:2])
-    output = encode_psd(psd)
-    verify_psd(output, original, [layer.name for layer in psd])
+        # 保留蒙版覆盖的整个选区，使擦除的边缘可以恢复。
+        layer = add_pixel_layer(psd, pixels.convert("RGB") if editable_masks else pixels, spec.name, origin=spec.box[:2])
+        if editable_masks:
+            layer.create_mask(pixels.getchannel("A"))
+            mask_names.add(spec.name)
+    output = encode_psd(psd, transparent_preview=original if transparent else None)
+    verify_psd(output, original, [layer.name for layer in psd], mask_names)
     if review_dir:
         review_dir.mkdir(parents=True, exist_ok=True)
         for index, (spec, pixels) in enumerate(reversed(layers), 1):
@@ -283,11 +299,13 @@ def main() -> None:
     masks.add_argument("--mask", type=Path, help="核验过的主体 PNG 遮罩")
     masks.add_argument("--plan", type=Path, help="指定语义图层的 UTF-8 JSON 文件")
     parser.add_argument("--review-dir", type=Path, help="保存每个抠图的透明 PNG 和棋盘底预览")
+    parser.add_argument("--editable-masks", action="store_true", help="将前景透明度写为独立的 Photoshop 像素蒙版")
     args = parser.parse_args()
     output = args.out or args.source.parent / "dist" / (args.source.stem + ".psd")
     if output.suffix.lower() != ".psd":
         parser.error("输出文件名需要以 .psd 结尾。")
-    data = convert_image(args.source, plan=args.plan, mask_path=args.mask, review_dir=args.review_dir)
+    data = convert_image(args.source, plan=args.plan, mask_path=args.mask, review_dir=args.review_dir,
+                         editable_masks=args.editable_masks)
     output.parent.mkdir(parents=True, exist_ok=True)
     write_artifact(output, data)
     print(output.resolve())

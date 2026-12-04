@@ -2,7 +2,7 @@
 
 yf-image 是一项海报制作技能。它按任务选择 AI 生图、参考稿还原、可改字排版或同主题多尺寸制作，也可以把已有 PNG/JPG 直接拆成分层 PSD。新稿的标题、日期、价格和地点用真实文字排版，方便核对和后续改稿。
 
-**[下载技能安装包](https://github.com/huaian1124/yf-image/releases/latest/download/yf-image.zip)** · [海报制作演示](https://github.com/huaian1124/yf-image/releases/download/v1.0.0/yf-image-demo.zip) · [PNG/JPG 分层演示](https://github.com/huaian1124/yf-image/releases/download/v1.1.0/yf-image-psd-demo.zip) · [版本发布说明](https://github.com/huaian1124/yf-image/releases/latest)
+**[下载技能安装包](https://github.com/huaian1124/yf-image/releases/latest/download/yf-image.zip)** · [海报制作演示](https://github.com/huaian1124/yf-image/releases/download/v1.0.0/yf-image-demo.zip) · [PNG/JPG 分层与蒙版演示](https://github.com/huaian1124/yf-image/releases/download/v1.2.0/yf-image-psd-demo.zip) · [版本发布说明](https://github.com/huaian1124/yf-image/releases/latest)
 
 ![入夜见花示例海报，浅色标题与白色昙花置于深绿色版面](examples/night-bloom.jpg)
 
@@ -14,7 +14,7 @@ yf-image 是一项海报制作技能。它按任务选择 AI 生图、参考稿�
 | --- | --- |
 | 做活动、招募或产品宣传海报 | 从资料核对文案，选择视觉方向，用真实文字排版。 |
 | 按截图重做或改一个字段 | 核对原稿，复用可用的素材。已有 HTML 可直接改内容并重新导出。 |
-| 把已有 PNG/JPG 转分层 PSD | 自动分离照片主体，保留透明 PNG 的软边与镂空。合成海报可以按视觉、标题、信息和标识指定图层。 |
+| 把已有 PNG/JPG 转分层 PSD | 自动分离照片主体，保留透明 PNG 的软边与镂空。合成海报可以按视觉、标题、信息和标识指定图层。需要继续修边时可交独立像素蒙版。 |
 | 同一宣传主题发布到不同版位 | 复用配色与文案，逐个尺寸调整裁切、文字和信息位置。 |
 | 交给同事继续编辑 | 给离线 HTML 改文字，给分层 PSD 做图层调整。 |
 
@@ -29,6 +29,8 @@ yf-image 是一项海报制作技能。它按任务选择 AI 生图、参考稿�
 | WorkBuddy 桌面版 | 在「技能 → 添加技能 → 上传技能」选中 `yf-image.zip`。 | 在「这台电脑」的任务中选择 `yf-image`，用工作空间保存资料和成品。 |
 
 首次使用建议把**用途、尺寸、要保留的文案、交付格式**写在同一条请求里。例如「把附件里的植物园活动资料做成 1080×1350 海报，日期和地点照原文。交可改字 HTML、PNG 和分层 PSD，再做一张 1080×1080 方图。」
+
+全新工作台可以用 `python "<技能目录>/scripts/setup_runtime.py" "<项目目录>"` 一次准备项目 Python、渲染浏览器、PSD 库和本地抠图模型。之后调用脚本时使用它输出的 Python 路径。 [首次使用与依赖](yf-image/references/install.md#一次初始化)
 
 ## 交付文件怎么选
 
@@ -48,6 +50,8 @@ python -X utf8 "<技能目录>/scripts/image_to_psd.py" "原稿.jpg" --out "原�
 ```
 
 自动抠图需要额外的本地模型依赖。遮罩输入、分层方案与安装命令见[位图转分层 PSD](yf-image/references/image-to-psd.md)。
+
+需要进 Photoshop 继续画蒙版时，在转换命令上加 `--editable-masks`。前景层的透明度存为独立蒙版，像素仍留在选区里。需要这个开关的环境可安装已验证的 `psd-tools>=1.27,<2`。
 
 ## 本地导出和复现样例
 
@@ -70,6 +74,7 @@ python -X utf8 "<技能目录>/scripts/poster.py" poster.html --size 210x297mm -
 
 ## 验证范围
 
+- v1.2.0 在全新 Windows 项目里用新版安装包完成依赖初始化，重新跑通五种海报输出、JPG 自动抠图、PNG 语义分层和透明 PSD 回读。透明样例的内嵌预览和按层重算保留相同 Alpha，蒙版可另存并回读。
 - v1.1.0 实测由 JPG 自动提取主体与修补背景，以及从一张 PNG 海报精拆 8 层。PSD 回读验证了原画布、中文层名、隐藏的原图备份及逐层叠合，两份样例的最大通道差值均为 1。透明 PNG 另测了镂空和软边。
 
 - Windows 实测离线改字、保存及重新导出，检查了 1080×1350、1080×1080 和 1080×1920 PNG。
@@ -80,3 +85,5 @@ python -X utf8 "<技能目录>/scripts/poster.py" poster.html --size 210x297mm -
 ## 许可与依赖
 
 技能代码和文档采用 [MIT 许可](LICENSE)。本地渲染使用 [Playwright](https://github.com/microsoft/playwright)，分层 PSD 使用 [psd-tools](https://github.com/psd-tools/psd-tools)。排版工作流参考 [Poster Maker](https://github.com/dabodamjan/poster-maker) 与 [Any2Poster](https://github.com/Any2Poster/Any2Poster)。
+
+分层蒙版借鉴了 image-to-psd 的角色插画拆分流程，以 Photoshop 像素蒙版保留后续修边空间。 [image-to-psd](https://github.com/link-ding/image-to-psd)

@@ -29,9 +29,20 @@ def add_pixel_layer(psd: PSDImage, pixels: Image.Image, name: str, *,
     return layer
 
 
-def encode_psd(psd: PSDImage) -> bytes:
+def encode_psd(psd: PSDImage, *, transparent_preview: Image.Image | None = None) -> bytes:
     output = BytesIO()
-    psd.save(output)
+    if transparent_preview is None:
+        psd.save(output)
+    else:
+        record = psd._record
+        info = record.layer_and_mask_information.layer_info
+        # PSD 的负图层计数标记合成预览的 Alpha，RGB 按白底混合后存储。
+        info.layer_count = -abs(info.layer_count)
+        white = Image.new("RGBA", transparent_preview.size, "white")
+        matted = Image.alpha_composite(white, transparent_preview).convert("RGB")
+        channels = (*matted.split(), transparent_preview.getchannel("A"))
+        record.image_data.set_data([channel.tobytes() for channel in channels], record.header)
+        record.write(output)
     return output.getvalue()
 
 

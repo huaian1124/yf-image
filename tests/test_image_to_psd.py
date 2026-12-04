@@ -43,6 +43,21 @@ class ImageToPsdTests(unittest.TestCase):
         self.assertEqual(composed.getpixel((42, 37))[3], 0)
         self.assertTrue(psd[1].tagged_blocks.get_data(Tag.UNICODE_LAYER_NAME))
 
+    def test_transparent_composite_preview_retains_alpha_with_or_without_mask(self):
+        source = self.root / "透明预览.png"
+        original = Image.new("RGBA", (30, 20), (150, 50, 90, 0))
+        original.putpixel((9, 7), (150, 50, 90, 73))
+        original.putpixel((15, 12), (35, 20, 105, 255))
+        original.save(source)
+
+        for editable_masks in (False, True):
+            with self.subTest(editable_masks=editable_masks):
+                result = PSDImage.open(BytesIO(convert_image(source, editable_masks=editable_masks)))
+                preview = result.composite()
+                self.assertEqual(preview.mode, "RGBA")
+                self.assertEqual(preview.getchannel("A").tobytes(), original.getchannel("A").tobytes())
+                self.assertEqual(preview.getpixel((15, 12)), original.getpixel((15, 12)))
+
     def test_named_rectangles_and_ink_keep_original_jpeg_appearance(self):
         source = self.root / "宣传海报.jpg"
         original = Image.new("RGB", (160, 116), "#172a24")
@@ -72,6 +87,33 @@ class ImageToPsdTests(unittest.TestCase):
                 Image.new("L", size).save(mask)
                 with self.assertRaises(ValueError):
                     convert_image(source, mask_path=mask)
+
+    def test_editable_mask_preserves_position_soft_edges_and_composite(self):
+        source = self.root / "带软边的标识.png"
+        alpha = Image.new("L", (64, 48))
+        ImageDraw.Draw(alpha).rectangle((22, 17, 37, 29), fill=255)
+        alpha.putpixel((21, 20), 96)
+        mask = self.root / "标识蒙版.png"
+        alpha.save(mask)
+        foreground = Image.new("RGBA", alpha.size, (190, 88, 60))
+        foreground.putalpha(alpha)
+        original = Image.alpha_composite(Image.new("RGBA", alpha.size, "black"), foreground)
+        original.save(source)
+        plan = self.plan([
+            {"name": "标识", "box": [12, 8, 52, 38], "mask": mask.name, "background": "#000000"},
+        ])
+
+        psd = PSDImage.open(BytesIO(convert_image(source, plan=plan, editable_masks=True)))
+        layer = psd[-1]
+        self.assertEqual(layer.name, "标识")
+        self.assertTrue(layer.has_mask())
+        self.assertEqual(layer.mask.bbox, (12, 8, 52, 38))
+        self.assertEqual(layer.mask.topil().getpixel((9, 12)), 96)
+        composed = psd.composite(force=True).convert("RGB")
+        diff = ImageChops.difference(original.convert("RGB"), composed)
+        self.assertLessEqual(max(high for _, high in diff.getextrema()), 2)
+        layer.mask.disabled = True
+        self.assertGreater(psd.composite(force=True).getpixel((21, 20))[0], composed.getpixel((21, 20))[0])
 
 
 if __name__ == "__main__":

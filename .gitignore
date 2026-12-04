@@ -1,6 +1,7 @@
 __pycache__/
 *.py[cod]
 .venv/
+.yf-image-runtime/
 .env
 .env.*
 /_runtime/

@@ -8,6 +8,16 @@
 | DeepSeek Harness | 把完整目录放到选定工作区的 `.dsh/skills/yf-image/` 或 `.agents/skills/yf-image/`，也可放在 `~/.dsh/skills/yf-image/`。在新会话用 `skill` 加载 `yf-image`。成品在会话工作区内时，如有 `present` 工具可用它登记。 |
 | WorkBuddy 桌面版 | 从「技能 → 添加技能 → 上传技能」导入 ZIP，或放在 `~/.workbuddy/skills/yf-image/`。本地任务选择技能，成品存到当前工作空间，从文件链接或产物区打开。 |
 
+## 一次初始化
+
+在能够调用本机终端的任务中，从已安装的技能目录运行以下命令。全部功能的一次初始化使用 Python 3.11 或更新版本。
+
+```sh
+python -X utf8 "<技能目录>/scripts/setup_runtime.py" "<项目目录>"
+```
+
+命令在项目内建立 `.yf-image-runtime`，安装本地渲染与 PSD 依赖、Chromium 浏览器，并下载约 224 MB 的 BiRefNet Lite 抠图模型。首次需要网络。之后直接使用命令输出的 Python。Windows 对应 `Scripts/python.exe`，macOS 和 Linux 对应 `bin/python`。模型会随这个环境复用，已有素材的排版与抠图可在本地处理。
+
 ## 运行环境
 
 使用 Python 3.10 或更新版本。只生成独立 HTML 时，Python 标准库即可运行。出 PNG、JPG、PDF 或 PSD 需要可运行的 Chromium 和 Playwright。Windows 可利用本机 Chrome 或 Edge，也可安装 Playwright Chromium。导出 PSD 再安装 `psd-tools`。
