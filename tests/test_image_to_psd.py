@@ -4,7 +4,9 @@ import json
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
+import numpy as np
 from PIL import Image, ImageChops, ImageDraw
 from psd_tools import PSDImage
 from psd_tools.constants import Tag
@@ -114,6 +116,55 @@ class ImageToPsdTests(unittest.TestCase):
         self.assertLessEqual(max(high for _, high in diff.getextrema()), 2)
         layer.mask.disabled = True
         self.assertGreater(psd.composite(force=True).getpixel((21, 20))[0], composed.getpixel((21, 20))[0])
+
+    def test_high_bit_mask_retains_intermediate_opacity(self):
+        source = self.root / "高位深测试素材.png"
+        original = Image.new("RGBA", (12, 8), (170, 54, 83, 255))
+        original.putpixel((0, 0), (0, 0, 0, 0))
+        original.save(source)
+        mask = self.root / "十六位灰度.png"
+        levels = np.tile(np.array([0, 64, 128, 255] * 3, dtype=np.uint16) * 257, (8, 1))
+        Image.fromarray(levels).save(mask)
+
+        psd = PSDImage.open(BytesIO(convert_image(source, mask_path=mask, editable_masks=True)))
+        matte = psd[-1].mask.topil()
+        self.assertEqual([matte.getpixel((x, 2)) for x in range(4)], [0, 64, 128, 255])
+
+    def test_high_bit_grayscale_source_retains_transparent_sample(self):
+        source = self.root / "十六位源图.png"
+        samples = np.array([[0, 4660, 32768, 65535]] * 4, dtype=np.uint16)
+        Image.fromarray(samples).save(source, transparency=4660)
+
+        with patch("image_to_psd.subject_mask", side_effect=AssertionError("透明源图不需要启动抠图模型")):
+            psd = PSDImage.open(BytesIO(convert_image(source)))
+        merged = psd.composite(force=True)
+        self.assertEqual(merged.getpixel((1, 1))[3], 0)
+        self.assertEqual(merged.getpixel((2, 1)), (128, 128, 128, 255))
+
+    def test_plan_can_reveal_the_supplied_background_behind_a_cutout(self):
+        box = (5, 4, 23, 16)
+        source = self.root / "带字原图.png"
+        clean = Image.new("RGB", (28, 22), "#314b5d")
+        ImageDraw.Draw(clean).line((0, 10, 27, 10), fill="#7b9175", width=3)
+        original = clean.copy()
+        ImageDraw.Draw(original).rectangle((8, 7, 19, 12), fill="#faf0d5")
+        original.save(source)
+        mask = self.root / "字的蒙版.png"
+        selection = Image.new("L", (28, 22))
+        ImageDraw.Draw(selection).rectangle((8, 7, 19, 12), fill=255)
+        selection.save(mask)
+
+        for plate_pixels in (clean.copy(), clean.crop(box)):
+            with self.subTest(plate_size=plate_pixels.size):
+                plate = self.root / "干净底图.png"
+                plate_pixels.putpixel((0, 0), (255, 0, 0))
+                plate_pixels.save(plate)
+                plan = self.plan([{"name": "字标", "box": list(box), "mask": mask.name, "background_image": plate.name}])
+                psd = PSDImage.open(BytesIO(convert_image(source, plan=plan, editable_masks=True)))
+                self.assertEqual([layer.name for layer in psd], ["原图备份", "背景", "字标"])
+                self.assertIsNone(ImageChops.difference(original, psd.composite(force=True).convert("RGB")).getbbox())
+                psd[-1].visible = False
+                self.assertIsNone(ImageChops.difference(clean, psd.composite(force=True).convert("RGB")).getbbox())
 
 
 if __name__ == "__main__":

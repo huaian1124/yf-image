@@ -19,6 +19,7 @@ from psd_export import add_pixel_layer, encode_psd
 
 Color = tuple[int, int, int]
 Box = tuple[int, int, int, int]
+GRAY_16_MODES = {"I", "I;16", "I;16B", "I;16L", "I;16N"}
 RESERVED_NAMES = {"原图备份", "背景", "背景（修补）", "其余素材"}
 
 
@@ -29,6 +30,22 @@ class LayerSpec:
     mask: Path | None = None
     background: Color | None = None
     inks: tuple[Color, ...] = ()
+    background_image: Path | None = None
+
+
+def grayscale8(image: Image.Image) -> Image.Image:
+    if image.mode in GRAY_16_MODES:
+        samples = np.asarray(image, dtype=np.uint32)
+        return Image.fromarray(((samples + 128) // 257).astype(np.uint8))
+    return image.convert("L")
+
+
+def alpha_channel(image: Image.Image) -> Image.Image:
+    transparent = image.info.get("transparency")
+    if image.mode in GRAY_16_MODES and isinstance(transparent, int):
+        # PNG 的透明样本必须在缩放成 8 位之前按原值比较。
+        return Image.fromarray(np.where(np.asarray(image) == transparent, 0, 255).astype(np.uint8))
+    return image.convert("RGBA").getchannel("A")
 
 
 def load_image(path: Path) -> Image.Image:
@@ -36,9 +53,11 @@ def load_image(path: Path) -> Image.Image:
         if opened.format not in {"PNG", "JPEG"} or getattr(opened, "is_animated", False):
             raise ValueError("请选择单帧 PNG、JPG 或 JPEG 原图。")
         image = ImageOps.exif_transpose(opened)
-        if image.mode.startswith("I;16"):
-            pixels = (np.array(image, dtype=np.uint32) + 128) // 257
-            image = Image.fromarray(pixels.astype(np.uint8))
+        if image.mode in GRAY_16_MODES:
+            rgba = grayscale8(image).convert("RGBA")
+            if "transparency" in image.info:
+                rgba.putalpha(alpha_channel(image))
+            return rgba
         rgba = image.convert("RGBA")
         profile = image.info.get("icc_profile")
         if profile and image.mode in {"RGB", "RGBA", "CMYK"}:
@@ -57,6 +76,17 @@ def read_color(value) -> Color | None:
     return (int(value[1:3], 16), int(value[3:5], 16), int(value[5:7], 16))
 
 
+def plan_asset(value, directory: Path, field: str) -> Path | None:
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip() or Path(value).anchor:
+        raise ValueError(f"方案内的 {field} 使用相对路径。")
+    asset = (directory / value).resolve()
+    if not asset.is_relative_to(directory):
+        raise ValueError(f"方案内的 {field} 须位于分层方案目录内。")
+    return asset
+
+
 def load_plan(path: Path, size: tuple[int, int]) -> list[LayerSpec]:
     width, height = size
     entries = json.loads(path.read_text(encoding="utf-8-sig"))
@@ -66,8 +96,8 @@ def load_plan(path: Path, size: tuple[int, int]) -> list[LayerSpec]:
     specs = []
     directory = path.resolve().parent
     for entry in entries:
-        if not isinstance(entry, dict) or entry.keys() - {"name", "box", "mask", "background", "ink"}:
-            raise ValueError("分层方案支持 name、box、mask、background 和 ink 字段。")
+        if not isinstance(entry, dict) or entry.keys() - {"name", "box", "mask", "background", "background_image", "ink"}:
+            raise ValueError("分层方案支持 name、box、mask、background、background_image 和 ink 字段。")
         name = entry.get("name")
         if (not isinstance(name, str) or not name.strip() or len(name) > 255
                 or not name.isprintable() or "\ufffd" in name or name in names):
@@ -79,14 +109,11 @@ def load_plan(path: Path, size: tuple[int, int]) -> list[LayerSpec]:
         left, top, right, bottom = box
         if not (0 <= left < right <= width and 0 <= top < bottom <= height):
             raise ValueError(f"{name} 的 box 超出原图，或区域为空。")
-        mask = entry.get("mask")
-        if mask is not None:
-            if not isinstance(mask, str) or Path(mask).anchor:
-                raise ValueError("方案内的 mask 使用相对路径。")
-            mask = (directory / mask).resolve()
-            if not mask.is_relative_to(directory):
-                raise ValueError("方案内的遮罩须位于分层方案目录内。")
+        mask = plan_asset(entry.get("mask"), directory, "mask")
         background = read_color(entry.get("background"))
+        background_image = plan_asset(entry.get("background_image"), directory, "background_image")
+        if background is not None and background_image is not None:
+            raise ValueError(f"{name} 的 background 与 background_image 只能使用一个。")
         values = entry.get("ink", [])
         if not isinstance(values, list):
             values = [values]
@@ -95,7 +122,7 @@ def load_plan(path: Path, size: tuple[int, int]) -> list[LayerSpec]:
             raise ValueError(f"{name} 的 ink 需要与 background 不同，且与 mask 任选其一。")
         if mask is None and "box" not in entry:
             raise ValueError(f"请为 {name} 指定 box 或 mask。")
-        specs.append(LayerSpec(name, (left, top, right, bottom), mask, background, inks))
+        specs.append(LayerSpec(name, (left, top, right, bottom), mask, background, inks, background_image))
     return specs
 
 
@@ -104,11 +131,11 @@ def read_mask(path: Path, full_size: tuple[int, int], box: Box) -> Image.Image:
         if opened.format != "PNG":
             raise ValueError("遮罩须为灰度 PNG 或带透明通道的 PNG。")
         if "A" in opened.getbands() or "transparency" in opened.info:
-            mask = opened.convert("RGBA").getchannel("A")
+            mask = alpha_channel(opened)
             if mask.getextrema() == (255, 255):
-                mask = opened.convert("L")
+                mask = grayscale8(opened)
         else:
-            mask = opened.convert("L")
+            mask = grayscale8(opened)
     if mask.size == full_size:
         return mask.crop(box)
     if mask.size == (box[2] - box[0], box[3] - box[1]):
@@ -159,10 +186,22 @@ def split_alpha(patch: Image.Image, mask: Image.Image) -> tuple[Image.Image, Ima
     return foreground, background
 
 
-def fill_region(remainder: Image.Image, box: Box, mask: Image.Image, fill: Color | None) -> np.ndarray:
-    if fill is not None:
+def fill_region(remainder: Image.Image, spec: LayerSpec, mask: Image.Image) -> np.ndarray:
+    box = spec.box
+    if spec.background is not None or spec.background_image is not None:
         rgb = np.array(remainder.crop(box).convert("RGB"))
-        rgb[np.asarray(mask) != 0] = fill
+        selected = np.asarray(mask) != 0
+        if spec.background_image is None:
+            rgb[selected] = spec.background
+        else:
+            plate = load_image(spec.background_image)
+            if plate.getchannel("A").getextrema()[0] < 255:
+                raise ValueError(f"{spec.name} 的背景底图须为不透明图片。")
+            if plate.size == remainder.size:
+                plate = plate.crop(box)
+            if plate.size != mask.size:
+                raise ValueError(f"{spec.name} 的背景底图尺寸须与原图或选区一致。")
+            rgb[selected] = np.asarray(plate.convert("RGB"))[selected]
         return rgb
 
     import cv2
@@ -243,6 +282,8 @@ def convert_image(source: Path, *, plan: Path | None = None, mask_path: Path | N
     transparent = intrinsic.getextrema()[0] < 255
     full = (0, 0, original.width, original.height)
     specs = load_plan(plan, original.size) if plan else [LayerSpec("主体", full, mask_path)]
+    if transparent and any(spec.background_image is not None for spec in specs):
+        raise ValueError("background_image 用于不透明原图，透明原图会沿用自身的 Alpha 通道。")
     remainder = original.copy()
     layers = []
     repaired = False
@@ -261,10 +302,10 @@ def convert_image(source: Path, *, plan: Path | None = None, mask_path: Path | N
         if transparent:
             pixels, remaining = split_alpha(patch, mask)
         else:
-            background = fill_region(remainder, spec.box, mask, spec.background)
+            background = fill_region(remainder, spec, mask)
             pixels = split_rgb(patch, mask, background)
             remaining = Image.fromarray(background).convert("RGBA")
-            repaired |= spec.background is None
+            repaired |= spec.background is None and spec.background_image is None
         if not pixels.getchannel("A").getbbox():
             raise ValueError(f"{spec.name} 的遮罩没有选中可见内容。")
         remainder.paste(remaining, spec.box[:2])

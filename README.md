@@ -2,7 +2,7 @@
 
 yf-image 是一项海报制作技能。它按任务选择 AI 生图、参考稿还原、可改字排版或同主题多尺寸制作，也可以把已有 PNG/JPG 直接拆成分层 PSD。新稿的标题、日期、价格和地点用真实文字排版，方便核对和后续改稿。
 
-**[下载技能安装包](https://github.com/huaian1124/yf-image/releases/latest/download/yf-image.zip)** · [海报制作演示](https://github.com/huaian1124/yf-image/releases/download/v1.0.0/yf-image-demo.zip) · [PNG/JPG 分层与蒙版演示](https://github.com/huaian1124/yf-image/releases/download/v1.2.0/yf-image-psd-demo.zip) · [版本发布说明](https://github.com/huaian1124/yf-image/releases/latest)
+**[下载技能安装包](https://github.com/huaian1124/yf-image/releases/latest/download/yf-image.zip)** · [海报制作演示](https://github.com/huaian1124/yf-image/releases/download/v1.0.0/yf-image-demo.zip) · [PNG/JPG 分层与蒙版演示](https://github.com/huaian1124/yf-image/releases/latest/download/yf-image-psd-demo.zip) · [版本发布说明](https://github.com/huaian1124/yf-image/releases/latest)
 
 ![入夜见花示例海报，浅色标题与白色昙花置于深绿色版面](examples/night-bloom.jpg)
 
@@ -52,6 +52,8 @@ python -X utf8 "<技能目录>/scripts/image_to_psd.py" "原稿.jpg" --out "原�
 自动抠图需要额外的本地模型依赖。遮罩输入、分层方案与安装命令见[位图转分层 PSD](yf-image/references/image-to-psd.md)。
 
 需要进 Photoshop 继续画蒙版时，在转换命令上加 `--editable-masks`。前景层的透明度存为独立蒙版，像素仍留在选区里。需要这个开关的环境可安装已验证的 `psd-tools>=1.27,<2`。
+
+已有 16 位灰度蒙版可直接导入，软边按灰度比例保留。手头有去字或无主体的对齐底图时，可在分层方案里填 `background_image`。移动或隐藏主体后，遮挡区域便可显示底图的纹理。 [蒙版和底图示例](yf-image/references/image-to-psd.md#按版式精拆)
 
 ## 本地导出和复现样例
 
