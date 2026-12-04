@@ -1,0 +1,300 @@
+from __future__ import annotations
+
+import argparse
+from dataclasses import dataclass
+from io import BytesIO
+import json
+import os
+from pathlib import Path
+import re
+import sys
+
+import numpy as np
+from PIL import Image, ImageChops, ImageCms, ImageOps
+from psd_tools import PSDImage
+
+from poster import write_artifact
+from psd_export import add_pixel_layer, encode_psd
+
+Color = tuple[int, int, int]
+Box = tuple[int, int, int, int]
+RESERVED_NAMES = {"原图备份", "背景", "背景（修补）", "其余素材"}
+
+
+@dataclass
+class LayerSpec:
+    name: str
+    box: Box
+    mask: Path | None = None
+    background: Color | None = None
+    inks: tuple[Color, ...] = ()
+
+
+def load_image(path: Path) -> Image.Image:
+    with Image.open(path) as opened:
+        if opened.format not in {"PNG", "JPEG"} or getattr(opened, "is_animated", False):
+            raise ValueError("请选择单帧 PNG、JPG 或 JPEG 原图。")
+        image = ImageOps.exif_transpose(opened)
+        if image.mode.startswith("I;16"):
+            pixels = (np.array(image, dtype=np.uint32) + 128) // 257
+            image = Image.fromarray(pixels.astype(np.uint8))
+        rgba = image.convert("RGBA")
+        profile = image.info.get("icc_profile")
+        if profile and image.mode in {"RGB", "RGBA", "CMYK"}:
+            color = image.convert("RGB") if image.mode == "RGBA" else image
+            srgb = ImageCms.profileToProfile(color, BytesIO(profile), ImageCms.createProfile("sRGB"), outputMode="RGB")
+            srgb.putalpha(rgba.getchannel("A"))
+            return srgb
+        return rgba
+
+
+def read_color(value) -> Color | None:
+    if value is None:
+        return None
+    if not isinstance(value, str) or not re.fullmatch(r"#[a-fA-F0-9]{6}", value):
+        raise ValueError("颜色请用 #RRGGBB，例如 #172A24。")
+    return (int(value[1:3], 16), int(value[3:5], 16), int(value[5:7], 16))
+
+
+def load_plan(path: Path, size: tuple[int, int]) -> list[LayerSpec]:
+    width, height = size
+    entries = json.loads(path.read_text(encoding="utf-8-sig"))
+    if not isinstance(entries, list) or not entries:
+        raise ValueError("分层方案须为从下到上排列的非空 JSON 数组。")
+    names = set(RESERVED_NAMES)
+    specs = []
+    directory = path.resolve().parent
+    for entry in entries:
+        if not isinstance(entry, dict) or entry.keys() - {"name", "box", "mask", "background", "ink"}:
+            raise ValueError("分层方案支持 name、box、mask、background 和 ink 字段。")
+        name = entry.get("name")
+        if (not isinstance(name, str) or not name.strip() or len(name) > 255
+                or not name.isprintable() or "\ufffd" in name or name in names):
+            raise ValueError(f"请输入有效且唯一的图层名：{name!r}")
+        names.add(name)
+        box = entry.get("box", [0, 0, width, height])
+        if not isinstance(box, list) or len(box) != 4 or any(type(n) is not int for n in box):
+            raise ValueError(f"{name} 的 box 须为 [左, 上, 右, 下] 四个整数。")
+        left, top, right, bottom = box
+        if not (0 <= left < right <= width and 0 <= top < bottom <= height):
+            raise ValueError(f"{name} 的 box 超出原图，或区域为空。")
+        mask = entry.get("mask")
+        if mask is not None:
+            if not isinstance(mask, str) or Path(mask).anchor:
+                raise ValueError("方案内的 mask 使用相对路径。")
+            mask = (directory / mask).resolve()
+            if not mask.is_relative_to(directory):
+                raise ValueError("方案内的遮罩须位于分层方案目录内。")
+        background = read_color(entry.get("background"))
+        values = entry.get("ink", [])
+        if not isinstance(values, list):
+            values = [values]
+        inks = tuple(read_color(value) for value in values)
+        if inks and (background is None or None in inks or background in inks or mask is not None):
+            raise ValueError(f"{name} 的 ink 需要与 background 不同，且与 mask 任选其一。")
+        if mask is None and "box" not in entry:
+            raise ValueError(f"请为 {name} 指定 box 或 mask。")
+        specs.append(LayerSpec(name, (left, top, right, bottom), mask, background, inks))
+    return specs
+
+
+def read_mask(path: Path, full_size: tuple[int, int], box: Box) -> Image.Image:
+    with Image.open(path) as opened:
+        if opened.format != "PNG":
+            raise ValueError("遮罩须为灰度 PNG 或带透明通道的 PNG。")
+        if "A" in opened.getbands() or "transparency" in opened.info:
+            mask = opened.convert("RGBA").getchannel("A")
+            if mask.getextrema() == (255, 255):
+                mask = opened.convert("L")
+        else:
+            mask = opened.convert("L")
+    if mask.size == full_size:
+        return mask.crop(box)
+    if mask.size == (box[2] - box[0], box[3] - box[1]):
+        return mask
+    raise ValueError(f"遮罩尺寸 {mask.size} 与原图或选定区域不一致，请按原图方向重新生成。")
+
+
+def keyed_mask(patch: Image.Image, background: Color, inks: tuple[Color, ...]) -> Image.Image:
+    paper = np.array(background, dtype=np.float32)
+    signal = np.asarray(patch.convert("RGB"), dtype=np.float32) - paper
+    best_error = np.full(signal.shape[:2], np.inf, dtype=np.float32)
+    coverage = np.zeros(signal.shape[:2], dtype=np.uint8)
+    for ink in inks:
+        contrast = np.array(ink, dtype=np.float32) - paper
+        opacity = np.clip((signal * contrast).sum(axis=-1) / (contrast @ contrast), 0, 1)
+        error = ((signal - opacity[..., None] * contrast) ** 2).sum(axis=-1)
+        improves = error < best_error
+        coverage[improves] = np.rint(opacity[improves] * 255).astype(np.uint8)
+        best_error[improves] = error[improves]
+    coverage[coverage < 3] = 0
+    return Image.fromarray(coverage)
+
+
+def subject_mask(image: Image.Image) -> Image.Image:
+    try:
+        from rembg import new_session, remove
+    except ImportError as exc:
+        raise ValueError('自动主体抠图需要本地模型，先安装 "rembg[cpu]" 或提供 --mask。') from exc
+    cache = Path(sys.prefix) / "models"
+    if (cache / "models" / "birefnet-general-lite" / "birefnet-general-lite.onnx").is_file():
+        os.environ.setdefault("U2NET_HOME", str(cache))
+    session = new_session("birefnet-general-lite", providers=["CPUExecutionProvider"])
+    mask = remove(image.convert("RGB"), session=session, only_mask=True).convert("L")
+    low, high = mask.getextrema()
+    if mask.size != image.size or low >= 235 or high < 32:
+        raise ValueError("未得到明确主体边界，请用经过核验的 --mask 或 --plan 分层。")
+    return mask
+
+
+def split_alpha(patch: Image.Image, mask: Image.Image) -> tuple[Image.Image, Image.Image]:
+    alpha = np.asarray(patch.getchannel("A"), dtype=np.float32)
+    front_alpha = np.rint(alpha * np.asarray(mask, dtype=np.float32) / 255)
+    # 反解两层透明度叠合，半透明部分的覆盖率不会在交界处变淡。
+    remaining_alpha = (alpha - front_alpha) * 255 / np.maximum(255 - front_alpha, 1)
+    foreground, background = patch.copy(), patch.copy()
+    foreground.putalpha(Image.fromarray(front_alpha.astype(np.uint8)))
+    background.putalpha(Image.fromarray(np.rint(remaining_alpha).astype(np.uint8)))
+    return foreground, background
+
+
+def fill_region(remainder: Image.Image, box: Box, mask: Image.Image, fill: Color | None) -> np.ndarray:
+    if fill is not None:
+        rgb = np.array(remainder.crop(box).convert("RGB"))
+        rgb[np.asarray(mask) != 0] = fill
+        return rgb
+
+    import cv2
+
+    left, top, right, bottom = box
+    # 给照片矩形框留下上下文，框内被选中时也能从框外推算背景。
+    x, y = max(left - 12, 0), max(top - 12, 0)
+    context = (x, y, min(right + 12, remainder.width), min(bottom + 12, remainder.height))
+    rgb = np.array(remainder.crop(context).convert("RGB"))
+    crop = np.s_[top - y:bottom - y, left - x:right - x]
+    selection = np.zeros(rgb.shape[:2], dtype=np.uint8)
+    selection[crop] = np.where(np.asarray(mask) >= 8, 255, 0)
+    if selection.all():
+        raise ValueError("遮罩覆盖整个可见画面，修补背景需要留出画外区域或指定背景色。")
+    return cv2.inpaint(rgb, selection, 3, cv2.INPAINT_TELEA)[crop]
+
+
+def split_rgb(patch: Image.Image, mask: Image.Image, background: np.ndarray) -> Image.Image:
+    original = np.asarray(patch.convert("RGB"), dtype=np.float32)
+    plate = background.astype(np.float32)
+    delta = original - plate
+    limits = np.where(delta >= 0, 255 - plate, plate)
+    # 保留模型的软边；必要时补足透明度，让前景叠回背景时保留原图颜色。
+    minimum = np.ceil((np.abs(delta) / np.maximum(limits, 1)).max(axis=-1) * 255)
+    alpha = np.maximum(np.asarray(mask), minimum).clip(0, 255)
+    opacity = np.maximum(alpha, 1)[..., None] / 255
+    unmixed = np.clip(np.rint(plate + delta / opacity), 0, 255).astype(np.uint8)
+    cutout = Image.fromarray(unmixed)
+    cutout.putalpha(Image.fromarray(alpha.astype(np.uint8)))
+    return cutout
+
+
+def verify_psd(data: bytes, original: Image.Image, names: list[str]) -> None:
+    result = PSDImage.open(BytesIO(data))
+    if result.size != original.size or [layer.name for layer in result] != names or result[0].visible:
+        raise ValueError("PSD 回读时画布、中文层名或原图备份不符。")
+    composed = result.composite(force=True).convert("RGBA")
+    white = Image.new("RGBA", original.size, "white")
+    visual = ImageChops.difference(
+        Image.alpha_composite(white, original).convert("RGB"),
+        Image.alpha_composite(white, composed).convert("RGB"),
+    )
+    alpha = ImageChops.difference(original.getchannel("A"), composed.getchannel("A"))
+    if max(high for _, high in visual.getextrema()) > 2 or alpha.getextrema()[1] > 2:
+        raise ValueError("PSD 回读叠合与原图偏差过大，请检查图层遮罩或重叠区域。")
+
+
+def save_preview(directory: Path, name: str, index: int, pixels: Image.Image) -> None:
+    bounds = pixels.getchannel("A").getbbox()
+    if bounds is None:
+        return
+    crop = pixels.crop(bounds)
+    rows, cols = np.ogrid[:crop.height, :crop.width]
+    checks = np.where((rows // 16 + cols // 16) % 2, 176, 237).astype(np.uint8)
+    underlay = Image.fromarray(checks).convert("RGBA")
+    for label, picture in (("透明", crop), ("边缘核验", Image.alpha_composite(underlay, crop))):
+        output = BytesIO()
+        picture.save(output, "PNG")
+        write_artifact(directory / f"{name}-{index:02d}-{label}.png", output.getvalue())
+
+
+def convert_image(source: Path, *, plan: Path | None = None, mask_path: Path | None = None,
+                  review_dir: Path | None = None) -> bytes:
+    original = load_image(source)
+    intrinsic = original.getchannel("A")
+    if not intrinsic.getbbox():
+        raise ValueError("原图没有可见像素。")
+    transparent = intrinsic.getextrema()[0] < 255
+    full = (0, 0, original.width, original.height)
+    specs = load_plan(plan, original.size) if plan else [LayerSpec("主体", full, mask_path)]
+    remainder = original.copy()
+    layers = []
+    repaired = False
+    for spec in reversed(specs):
+        patch = remainder.crop(spec.box)
+        if spec.mask:
+            mask = read_mask(spec.mask, original.size, spec.box)
+        elif spec.inks:
+            mask = keyed_mask(patch, spec.background, spec.inks)
+        elif plan or transparent:
+            mask = Image.new("L", patch.size, 255)
+        else:
+            mask = subject_mask(original)
+        if not mask.getbbox():
+            raise ValueError(f"{spec.name} 的遮罩没有选中像素。")
+        if transparent:
+            pixels, remaining = split_alpha(patch, mask)
+        else:
+            background = fill_region(remainder, spec.box, mask, spec.background)
+            pixels = split_rgb(patch, mask, background)
+            remaining = Image.fromarray(background).convert("RGBA")
+            repaired |= spec.background is None
+        if not pixels.getchannel("A").getbbox():
+            raise ValueError(f"{spec.name} 的遮罩没有选中可见内容。")
+        remainder.paste(remaining, spec.box[:2])
+        layers.append((spec, pixels))
+
+    psd = PSDImage.new("RGBA" if transparent else "RGB", original.size)
+    add_pixel_layer(psd, original, "原图备份", visible=False, trim=False)
+    background_name = "其余素材" if transparent else ("背景（修补）" if repaired else "背景")
+    add_pixel_layer(psd, remainder, background_name)
+    for spec, pixels in reversed(layers):
+        add_pixel_layer(psd, pixels, spec.name, origin=spec.box[:2])
+    output = encode_psd(psd)
+    verify_psd(output, original, [layer.name for layer in psd])
+    if review_dir:
+        review_dir.mkdir(parents=True, exist_ok=True)
+        for index, (spec, pixels) in enumerate(reversed(layers), 1):
+            print(f"{index:02d}  {spec.name}")
+            save_preview(review_dir, source.stem, index, pixels)
+    return output
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="从 PNG 或 JPG 提取图层并导出 PSD。")
+    parser.add_argument("source", type=Path)
+    parser.add_argument("--out", type=Path, help="PSD 输出路径")
+    masks = parser.add_mutually_exclusive_group()
+    masks.add_argument("--mask", type=Path, help="核验过的主体 PNG 遮罩")
+    masks.add_argument("--plan", type=Path, help="指定语义图层的 UTF-8 JSON 文件")
+    parser.add_argument("--review-dir", type=Path, help="保存每个抠图的透明 PNG 和棋盘底预览")
+    args = parser.parse_args()
+    output = args.out or args.source.parent / "dist" / (args.source.stem + ".psd")
+    if output.suffix.lower() != ".psd":
+        parser.error("输出文件名需要以 .psd 结尾。")
+    data = convert_image(args.source, plan=args.plan, mask_path=args.mask, review_dir=args.review_dir)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    write_artifact(output, data)
+    print(output.resolve())
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, ImportError, RuntimeError, ImageCms.PyCMSError) as exc:
+        sys.exit(f"yf-image：{exc}")

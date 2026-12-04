@@ -1,4 +1,4 @@
 interface:
   display_name: "yf-image"
-  short_description: "制作可改字海报，支持高清图片、印刷尺寸 PDF 和分层 PSD"
+  short_description: "制作可改字海报，支持高清出图、位图抠图和分层 PSD"
   default_prompt: "用 $yf-image 根据这些资料制作一张可改字的中文海报，交付 PNG 和分层 PSD。"

@@ -1,8 +1,8 @@
 # yf-image
 
-yf-image 是一项海报制作技能。它按任务选择 AI 生图、参考稿还原、可改字排版或同主题多尺寸制作。主视觉可以由工作台生成，也可以直接使用用户素材。标题、日期、价格和地点用真实文字排版，方便核对和后续改稿。
+yf-image 是一项海报制作技能。它按任务选择 AI 生图、参考稿还原、可改字排版或同主题多尺寸制作，也可以把已有 PNG/JPG 直接拆成分层 PSD。新稿的标题、日期、价格和地点用真实文字排版，方便核对和后续改稿。
 
-**[下载技能安装包](https://github.com/huaian1124/yf-image/releases/latest/download/yf-image.zip)** · [下载完整演示工程](https://github.com/huaian1124/yf-image/releases/latest/download/yf-image-demo.zip) · [版本发布说明](https://github.com/huaian1124/yf-image/releases/latest)
+**[下载技能安装包](https://github.com/huaian1124/yf-image/releases/latest/download/yf-image.zip)** · [海报制作演示](https://github.com/huaian1124/yf-image/releases/download/v1.0.0/yf-image-demo.zip) · [PNG/JPG 分层演示](https://github.com/huaian1124/yf-image/releases/download/v1.1.0/yf-image-psd-demo.zip) · [版本发布说明](https://github.com/huaian1124/yf-image/releases/latest)
 
 ![入夜见花示例海报，浅色标题与白色昙花置于深绿色版面](examples/night-bloom.jpg)
 
@@ -14,6 +14,7 @@ yf-image 是一项海报制作技能。它按任务选择 AI 生图、参考稿�
 | --- | --- |
 | 做活动、招募或产品宣传海报 | 从资料核对文案，选择视觉方向，用真实文字排版。 |
 | 按截图重做或改一个字段 | 核对原稿，复用可用的素材。已有 HTML 可直接改内容并重新导出。 |
+| 把已有 PNG/JPG 转分层 PSD | 自动分离照片主体，保留透明 PNG 的软边与镂空。合成海报可以按视觉、标题、信息和标识指定图层。 |
 | 同一宣传主题发布到不同版位 | 复用配色与文案，逐个尺寸调整裁切、文字和信息位置。 |
 | 交给同事继续编辑 | 给离线 HTML 改文字，给分层 PSD 做图层调整。 |
 
@@ -38,6 +39,16 @@ yf-image 是一项海报制作技能。它按任务选择 AI 生图、参考稿�
 | PDF | 出单页版面，可以用毫米指定尺寸。出血、CMYK、专色和 PDF/X 按印厂要求另行处理。 |
 | PSD | 背景、主视觉、文字组和标识可作为独立像素图层移动、隐藏或调整透明度。改文字内容从 HTML 操作，保存后再导出 PSD。 |
 
+## 已有 PNG/JPG 直接转 PSD
+
+把图片交给工作台并说「用 `$yf-image` 转成分层 PSD，保留主体的细边，标题和活动信息分开放。」照片默认用本地模型提取主体。透明 PNG 沿用已有透明度。复杂海报可通过命名区域和蒙版细分，原图上的中文、数字与标识作为像素保留。生成文件包含隐藏的原图备份，导出后会回读叠合和中文层名。
+
+```sh
+python -X utf8 "<技能目录>/scripts/image_to_psd.py" "原稿.jpg" --out "原稿-分层.psd" --review-dir "边缘核验"
+```
+
+自动抠图需要额外的本地模型依赖。遮罩输入、分层方案与安装命令见[位图转分层 PSD](yf-image/references/image-to-psd.md)。
+
 ## 本地导出和复现样例
 
 Python 3.10 或更新版本即可编译独立 HTML。出图片和 PDF 需要 Playwright 与可运行的 Chromium，导出 PSD 再加 `psd-tools`。用现有素材排版和本地导出无需生图服务。需要生成新素材时，使用当前工作台已接入的工具。
@@ -57,7 +68,9 @@ python -X utf8 "<技能目录>/scripts/poster.py" poster.html --size 210x297mm -
 
 默认结果在源稿旁的 `dist/`。留历史版本可加 `--out-dir`。在工作台终端无法启动浏览器时，可先构建 HTML，再用允许启动浏览器的本机终端出图。更完整的排版标记、分层方式和故障处理见[构建与导出](yf-image/references/build.md)与[工作台安装说明](yf-image/references/install.md)。
 
-## v1.0.0 验证范围
+## 验证范围
+
+- v1.1.0 实测由 JPG 自动提取主体与修补背景，以及从一张 PNG 海报精拆 8 层。PSD 回读验证了原画布、中文层名、隐藏的原图备份及逐层叠合，两份样例的最大通道差值均为 1。透明 PNG 另测了镂空和软边。
 
 - Windows 实测离线改字、保存及重新导出，检查了 1080×1350、1080×1080 和 1080×1920 PNG。
 - 演示 PSD 包含 7 个中文命名图层，读回后重叠合，与同尺寸 PNG 的最大通道差值为 1。单页 PDF 可提取中文正文，毫米版回读约为 209.89×297.01 mm。

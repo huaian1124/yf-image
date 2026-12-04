@@ -20,4 +20,6 @@ python -m pip install "psd-tools>=1.12,<2"
 
 用任务实际使用的终端运行 `poster.py --doctor`，有 PSD 需求时加 `--formats psd`。若工作台沙箱限制启动浏览器，在被允许的本机终端完成导出。云工作区先分别检查 Python、字体、浏览器与素材路径。生图使用工作台已有能力，已有素材可以直接排版。
 
+已有 PNG/JPG 直接转 PSD 使用独立的 `image_to_psd.py`，只需本地图片及 PSD 库。自动主体抠图和背景修补使用可选依赖，见[位图转分层 PSD](image-to-psd.md)。
+
 [Agent Skills 规范](https://agentskills.io/specification) · [Harness 技能发现](https://deepseek-harness.github.io/deepseek-harness/reference/subsystems/skills) · [WorkBuddy 技能导入](https://www.codebuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/Skills-Market)
