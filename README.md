@@ -27,10 +27,12 @@ yf-image 是一项海报制作技能。它按任务选择 AI 生图、参考稿�
 | Codex | 放进项目的 `.agents/skills/yf-image/`，或用户的 `~/.codex/skills/yf-image/`。 | 新会话说「用 `$yf-image` 根据附件做一张可改字海报」。 |
 | DeepSeek Harness | 放进当前工作区的 `.dsh/skills/yf-image/` 或 `.agents/skills/yf-image/`，也可放进 `~/.dsh/skills/yf-image/`。 | 在选定的工作区开新会话，按名称加载 `yf-image`。 |
 | WorkBuddy 桌面版 | 在「技能 → 添加技能 → 上传技能」选中 `yf-image.zip`。 | 在「这台电脑」的任务中选择 `yf-image`，用工作空间保存资料和成品。 |
+| Antigravity | 将 `yf-image-Antigravity.zip` 解压到项目根目录。 | 在 Antigravity App 或 CLI 选择 `/yf-image`。 |
+| 豆包工作电脑版 | 在「插件·技能·伙伴 → 技能 → 添加 → 上传技能」选中 `yf-image-Doubao.zip`。 | 在可运行 Python 的本地任务中选择 `yf-image`。 |
 
 首次使用建议把**用途、尺寸、要保留的文案、交付格式**写在同一条请求里。例如「把附件里的植物园活动资料做成 1080×1350 海报，日期和地点照原文。交可改字 HTML、PNG 和分层 PSD，再做一张 1080×1080 方图。」
 
-全新工作台可以用 `python "<技能目录>/scripts/setup_runtime.py" "<项目目录>"` 一次准备项目 Python、渲染浏览器、PSD 库和本地抠图模型。之后调用脚本时使用它输出的 Python 路径。 [首次使用与依赖](yf-image/references/install.md#一次初始化)
+全新工作台可用 `python "<技能目录>/scripts/setup_runtime.py" "<项目目录>"` 初始化项目。只做海报渲染、已有蒙版转 PSD 或自动抠图时，可分别加 `--mode poster`、`--mode psd` 或 `--mode cutout`。随后用命令输出的 Python。 [首次使用与依赖](yf-image/references/install.md#一次初始化)
 
 ## 交付文件怎么选
 
