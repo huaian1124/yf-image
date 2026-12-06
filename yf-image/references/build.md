@@ -15,9 +15,10 @@ python -X utf8 "<技能目录>/scripts/poster.py" --doctor
 python -X utf8 "<技能目录>/scripts/poster.py" "poster.html" --size 1080x1350 --formats html,png,jpg
 python -X utf8 "<技能目录>/scripts/poster.py" "poster.html" --size 1080x1080 --formats html,png,psd
 python -X utf8 "<技能目录>/scripts/poster.py" "poster.html" --size 210x297mm --formats pdf
+python -X utf8 "<技能目录>/scripts/poster.py" "poster.html" --sizes 1080x1350,1080x1080 --formats html,png
 ```
 
-PNG、JPG 与 PSD 使用像素尺寸，PDF 可用毫米指定页面。输出到源稿旁的 `dist/`，使用 `--out-dir` 可指定目录。文件按尺寸命名。需要留旧版时指定新目录再重编译。画布尺寸由脚本管理，CSS 用相对排版适应画幅。需要分别制作的尺寸采用各自源稿。浏览器导出 PDF 使用屏幕版式和背景，印厂要求的出血、CMYK、专色或 PDF/X 另按其要求处理。
+PNG、JPG 与 PSD 使用像素尺寸，PDF 可用毫米指定页面。输出到源稿旁的 `dist/`，使用 `--out-dir` 可指定目录。文件按尺寸命名。需要留旧版时指定新目录再重编译。画布尺寸由脚本管理，CSS 用相对排版适应画幅。同一份响应式源稿用逗号分隔的 --sizes 复用 Chromium 进程，每个尺寸独立验收和写入。需要分别设计的尺寸采用各自源稿。浏览器导出 PDF 使用屏幕版式和背景，印厂要求的出血、CMYK、专色或 PDF/X 另按其要求处理。
 
 ## 分层 PSD
 

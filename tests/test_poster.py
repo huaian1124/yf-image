@@ -1,6 +1,7 @@
 import base64
 from io import BytesIO
 import sys
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -87,6 +88,23 @@ class PosterTests(unittest.TestCase):
         with Image.open(BytesIO(output["png"])) as reference:
             difference = ImageChops.difference(reference.convert("RGB"), psd.composite(force=True).convert("RGB"))
         self.assertLessEqual(max(high for _, high in difference.getextrema()), 2)
+
+    def test_batch_exports_each_size_and_matches_single_render(self):
+        from PIL import Image
+
+        self.draft('<h1 data-yf-edit="title">海报</h1>')
+        out = self.project / "batch"
+        result = subprocess.run([sys.executable, str(SKILL / "scripts/poster.py"), str(self.source),
+                                 "--sizes", "280x210,300x260", "--formats", "html,png",
+                                 "--out-dir", str(out)], capture_output=True, encoding="utf-8")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for label in ("280x210", "300x260"):
+            size = parse_size(label)
+            html = build_html(self.source, size)
+            self.assertEqual((out / f"poster-{label}.html").read_text(encoding="utf-8"), html)
+            with Image.open(out / f"poster-{label}.png") as image:
+                with Image.open(BytesIO(render(html, size, ("png",))["png"])) as single:
+                    self.assertEqual(image.tobytes(), single.tobytes())
 
 
 if __name__ == "__main__":

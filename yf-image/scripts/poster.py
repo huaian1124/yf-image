@@ -5,7 +5,7 @@ import base64
 import hashlib
 import re
 import sys
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from html import escape
 from html.parser import HTMLParser
@@ -193,7 +193,12 @@ def open_browser():
 
 def render(html: str, size: Size, formats: tuple[str, ...]) -> dict[str, bytes]:
     with open_browser() as browser:
-        page = browser.new_page(viewport=size.viewport, offline=True, device_scale_factor=1)
+        return render_in_browser(browser, html, size, formats)
+
+
+def render_in_browser(browser, html: str, size: Size, formats: tuple[str, ...]) -> dict[str, bytes]:
+    page = browser.new_page(viewport=size.viewport, offline=True, device_scale_factor=1)
+    try:
         page.set_content(html, wait_until="load")
         page.emulate_media(media="screen")
         page.evaluate("document.fonts.ready")
@@ -246,6 +251,9 @@ def render(html: str, size: Size, formats: tuple[str, ...]) -> dict[str, bytes]:
             outputs["psd"] = export_layers(page, poster, outputs.get("png"))
         return outputs
 
+    finally:
+        page.close()
+
 
 def write_artifact(path: Path, content: bytes) -> None:
     with NamedTemporaryFile(dir=path.parent, prefix=".yf-image-", delete=False) as file:
@@ -261,7 +269,9 @@ def write_artifact(path: Path, content: bytes) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description="构建离线可编辑海报，导出本地交付文件。")
     parser.add_argument("source", nargs="?", type=Path, help="海报源稿 HTML")
-    parser.add_argument("--size", type=parse_size, default=parse_size("1080x1350"))
+    dimensions = parser.add_mutually_exclusive_group()
+    dimensions.add_argument("--size", type=parse_size, default=parse_size("1080x1350"))
+    dimensions.add_argument("--sizes", help="用逗号分隔多个尺寸，共用一次 Chromium 启动")
     parser.add_argument("--formats", type=parse_formats, default=("html", "png"))
     parser.add_argument("--out-dir", type=Path)
     parser.add_argument("--doctor", action="store_true", help="测试当前环境能否实际启动 Chromium")
@@ -276,19 +286,25 @@ def main() -> None:
         return
     if args.source is None:
         parser.error("提供海报源稿 HTML，或运行 --doctor 自检。")
-    if "psd" in args.formats and args.size.unit != "px":
+    try:
+        sizes = list(dict.fromkeys(parse_size(raw) for raw in args.sizes.split(","))) if args.sizes else [args.size]
+    except argparse.ArgumentTypeError as error:
+        parser.error(str(error))
+    if "psd" in args.formats and any(size.unit != "px" for size in sizes):
         parser.error("PSD 画布使用像素尺寸。毫米尺寸可用于单独导出 PDF。")
 
-    html = build_html(args.source, args.size)
-    outputs = {"html": html.encode("utf-8")} if "html" in args.formats else {}
-    if any(kind != "html" for kind in args.formats):
-        outputs.update(render(html, args.size, args.formats))
     out = (args.out_dir or args.source.resolve().parent / "dist").resolve()
-    out.mkdir(parents=True, exist_ok=True)
-    for suffix, content in outputs.items():
-        path = out / f"poster-{args.size.label}.{suffix}"
-        write_artifact(path, content)
-        print(path)
+    with (nullcontext() if args.formats == ("html",) else open_browser()) as browser:
+        for size in sizes:
+            html = build_html(args.source, size)
+            outputs = {"html": html.encode("utf-8")} if "html" in args.formats else {}
+            if browser is not None:
+                outputs.update(render_in_browser(browser, html, size, args.formats))
+            out.mkdir(parents=True, exist_ok=True)
+            for suffix, content in outputs.items():
+                path = out / f"poster-{size.label}.{suffix}"
+                write_artifact(path, content)
+                print(path)
 
 
 if __name__ == "__main__":
