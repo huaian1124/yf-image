@@ -167,5 +167,31 @@ class ImageToPsdTests(unittest.TestCase):
                 self.assertIsNone(ImageChops.difference(clean, psd.composite(force=True).convert("RGB")).getbbox())
 
 
+    def test_model_batch_reuses_session_and_writes_distinct_psds(self):
+        from types import SimpleNamespace
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from unittest.mock import Mock
+        from image_to_psd import main
+
+        sources = [self.root / name for name in ("产品甲.jpg", "产品乙.jpg")]
+        for source in sources:
+            Image.new("RGB", (30, 26), "#bf845f").save(source)
+        alpha = Image.new("L", (30, 26))
+        ImageDraw.Draw(alpha).rectangle((7, 6, 20, 18), fill=255)
+        stub = SimpleNamespace(new_session=Mock(return_value=object()), remove=Mock(return_value=alpha))
+        out = self.root / "PSD"
+        with (patch.dict(sys.modules, {"rembg": stub}), patch.object(sys, "argv", [
+            "image_to_psd.py", *map(str, sources), "--out-dir", str(out),
+        ]), redirect_stdout(StringIO())):
+            main()
+        self.assertEqual(stub.new_session.call_count, 1)
+        self.assertEqual(stub.remove.call_count, 2)
+        for source in sources:
+            psd = PSDImage.open(out / (source.stem + ".psd"))
+            self.assertEqual(psd.size, (30, 26))
+            self.assertEqual(psd[-1].name, "主体")
+
+
 if __name__ == "__main__":
     unittest.main()

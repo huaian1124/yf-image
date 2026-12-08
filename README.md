@@ -62,7 +62,7 @@ python -X utf8 "<技能目录>/scripts/image_to_psd.py" "原稿.jpg" --out "原�
 Python 3.10 或更新版本即可编译独立 HTML。出图片和 PDF 需要 Playwright 与可运行的 Chromium，导出 PSD 再加 `psd-tools`。用现有素材排版和本地导出无需生图服务。需要生成新素材时，使用当前工作台已接入的工具。
 
 ```sh
-python -m pip install playwright "psd-tools>=1.12,<2"
+python -m pip install playwright "psd-tools>=1.27,<2"
 python -m playwright install chromium
 python -X utf8 "<技能目录>/scripts/poster.py" --doctor --formats psd
 ```

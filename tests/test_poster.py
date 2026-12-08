@@ -1,5 +1,5 @@
 import base64
-from io import BytesIO
+from io import BytesIO, StringIO
 import sys
 import subprocess
 import tempfile
@@ -105,6 +105,85 @@ class PosterTests(unittest.TestCase):
             with Image.open(out / f"poster-{label}.png") as image:
                 with Image.open(BytesIO(render(html, size, ("png",))["png"])) as single:
                     self.assertEqual(image.tobytes(), single.tobytes())
+
+
+    def test_batch_compilation_reads_each_asset_once(self):
+        from contextlib import redirect_stdout
+        from unittest.mock import patch
+        import poster
+
+        self.draft('<img src="花朵 图.png" alt="花朵">')
+        reads = []
+        real_read = Path.read_bytes
+        def count_read(path):
+            if path == self.asset:
+                reads.append(path)
+            return real_read(path)
+
+        out = self.project / "batch"
+        with (patch.object(sys, "argv", ["poster.py", str(self.source), "--sizes", "280x210,300x260",
+                                          "--formats", "html", "--out-dir", str(out)]),
+              patch.object(Path, "read_bytes", count_read), redirect_stdout(StringIO())):
+            poster.main()
+        self.assertEqual(len(reads), 1)
+        for label in ("280x210", "300x260"):
+            self.assertEqual((out / f"poster-{label}.html").read_text(encoding="utf-8"),
+                             build_html(self.source, parse_size(label)))
+
+
+    def test_json_keeps_canvas_issue_details_and_cli_exit_status(self):
+        import json
+        self.draft('<h1 data-yf-edit="title" style="margin:0;position:absolute;left:300px">海报</h1>')
+        result = subprocess.run([sys.executable, str(SKILL / "scripts/poster.py"), str(self.source),
+                                 "--size", "280x210", "--formats", "png", "--json"],
+                                capture_output=True, encoding="utf-8")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        report = json.loads(result.stdout)
+        self.assertFalse(report["ok"])
+        self.assertEqual(report["outputs"], [])
+        self.assertEqual(report["issues"][0]["code"], "text-outside")
+        self.assertEqual(report["issues"][0]["field"], "title")
+        self.assertEqual(report["issues"][0]["size"], "280x210")
+
+
+    def test_psd_clips_safe_layers_and_preserves_effect_overflow(self):
+        from PIL import ImageChops
+        from psd_tools import PSDImage
+
+        self.draft('<h1 data-yf-edit="标题">夜间观测</h1><span data-yf-layer="阴影块"></span>',
+                   "main{background:#14221b;position:relative}"
+                   "h1{position:absolute;left:12px;top:18px;margin:0;font:22px sans-serif;color:white}"
+                   "span{position:absolute;top:75px;left:180px;width:38px;height:30px;background:#84c273;"
+                   "box-shadow:-24px 18px 16px #fff9}")
+        size = parse_size("300x230")
+        html = build_html(self.source, size)
+        report = {}
+        clipped = render(html, size, ("png", "psd"), report=report)
+        full = render(html, size, ("png", "psd"), full_psd_capture=True)
+        self.assertGreater(report["psd"]["clipped_layers"], 0)
+        self.assertGreater(report["psd"]["full_layers"], 0)
+        self.assertLess(report["psd"]["capture_pixels"], size.width * size.height * 2)
+        first, second = (PSDImage.open(BytesIO(item["psd"])) for item in (clipped, full))
+        self.assertEqual(len(first), len(second))
+        for a, b in zip(first, second):
+            self.assertEqual((a.name, a.bbox), (b.name, b.bbox))
+            difference = ImageChops.difference(a.topil(), b.topil())
+            self.assertLessEqual(max(hi for lo, hi in difference.getextrema()), 1)
+
+
+    def test_psd_uses_validated_preview_without_recomposing_on_save(self):
+        from PIL import Image, ImageChops
+        from psd_tools import PSDImage
+        from unittest.mock import patch
+
+        self.draft('<h1 style="font:24px sans-serif;color:white">合成预览</h1>', "main{background:#222}")
+        size = parse_size("240x160")
+        with patch("psd_tools.composite.composite", side_effect=AssertionError("重复合成 PSD 预览")):
+            output = render(build_html(self.source, size), size, ("png", "psd"))
+        saved = PSDImage.open(BytesIO(output["psd"]))
+        with Image.open(BytesIO(output["png"])) as png:
+            preview = ImageChops.difference(png.convert("RGB"), saved.topil().convert("RGB"))
+        self.assertLessEqual(max(high for _, high in preview.getextrema()), 2)
 
 
 if __name__ == "__main__":

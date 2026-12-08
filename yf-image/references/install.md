@@ -37,7 +37,7 @@ python -X utf8 "<技能目录>/scripts/setup_runtime.py" "<项目目录>"
 | 对普通照片用模型自动抠图 | `--mode cutout` | PSD、背景修补及约 224 MB 的 BiRefNet Lite 模型。 |
 | 完整环境 | `--mode all`，也可省略 | 上述全部组件。 |
 
-初始化使用 Python 3.11 或更新版本，以安装支持可编辑蒙版的 PSD 库。首次运行需访问对应依赖源。命令在项目内建立 `.yf-image-runtime`，可以追加其他模式复用同一个环境。之后使用命令输出的 Python。Windows 对应 `Scripts/python.exe`，macOS 和 Linux 对应 `bin/python`。只编译离线 HTML 可直接使用标准库。
+初始化使用 Python 3.11 或更新版本，以安装支持可编辑蒙版的 PSD 库。首次运行需访问对应依赖源。同一项目中解释器和依赖清单一致时可复用初始化。手工清理浏览器或模型缓存后可加 --refresh 检查并补装。命令在项目内建立 `.yf-image-runtime`，可以追加其他模式复用同一个环境。之后使用命令输出的 Python。Windows 对应 `Scripts/python.exe`，macOS 和 Linux 对应 `bin/python`。只编译离线 HTML 可直接使用标准库。
 
 ## 运行环境
 
@@ -46,7 +46,7 @@ python -X utf8 "<技能目录>/scripts/setup_runtime.py" "<项目目录>"
 ```sh
 python -m pip install playwright
 python -m playwright install chromium
-python -m pip install "psd-tools>=1.12,<2"
+python -m pip install "psd-tools>=1.27,<2"
 ```
 
 用任务实际使用的终端运行 `poster.py --doctor`，有 PSD 需求时加 `--formats psd`。若工作台沙箱限制启动浏览器，在被允许的本机终端完成导出。云工作区先分别检查 Python、字体、浏览器与素材路径。生图使用工作台已有能力，已有素材可以直接排版。

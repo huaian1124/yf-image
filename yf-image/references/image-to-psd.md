@@ -15,12 +15,14 @@
 在实际转换时使用的 Python 环境安装依赖。核心 PSD 读写使用 `psd-tools`。对透明原图、纯色方案和已有蒙版可按所选路线只装所需库。自动抠图用 [rembg](https://github.com/danielgatis/rembg) 与 [BiRefNet Lite](https://huggingface.co/ZhengPeng7/BiRefNet_lite)，修补复杂背景再用 [OpenCV](https://docs.opencv.org/4.x/df/d3d/tutorial_py_inpainting.html)。
 
 ```sh
-python -m pip install "psd-tools>=1.12,<2"
+python -m pip install "psd-tools>=1.27,<2"
 python -m pip install "rembg[cpu]" opencv-python-headless
 python -X utf8 "<技能目录>/scripts/image_to_psd.py" "产品照.jpg" --out "产品分层.psd" --review-dir "边缘核验"
 ```
 
 建议用 Python 3.11 或更新版本安装本地模型的依赖。首次自动抠图下载约 224 MB 模型，随后可复用缓存。模型在本机处理图片。需要限制缓存位置时，可在当前终端设置 `U2NET_HOME` 到项目内的模型缓存目录。透明源图、人工蒙版和矩形分层可跳过模型。背景已知为纯色时，分层方案可直接指定颜色。以上位图流程无需 Chromium。
+
+多张同类照片可在同一条命令中依次写入路径，加 --out-dir dist 可用统一的输出目录。一次进程复用抠图模型会话，按图片分别合成与回读。需要自定义 --mask 或 --plan 的图片单独运行。每个完成的 PSD 独立写入，批次中途失败时可从失败图片续跑。
 
 输出默认写到原图旁的 `dist/`，也可用 `--out` 指定名称。已有准确蒙版时使用 `--mask "主体遮罩.png"`。支持 8 位或 16 位灰度 PNG，也支持带透明通道的 PNG，尺寸应与按 EXIF 定向后的原图一致。灰度和 Alpha 的白色为保留、黑色为排除。16 位灰度会按比例映射到 PSD 的 8 位蒙版，保留中间灰度和软边。
 

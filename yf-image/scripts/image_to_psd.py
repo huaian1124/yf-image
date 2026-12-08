@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass
+from functools import lru_cache
 from io import BytesIO
 import json
 import os
@@ -159,15 +160,23 @@ def keyed_mask(patch: Image.Image, background: Color, inks: tuple[Color, ...]) -
     return Image.fromarray(coverage)
 
 
+@lru_cache(maxsize=1)
+def model_session(_cache_path):
+    from rembg import new_session
+
+    # 模型缓存目录不同的调用使用各自的 ONNX 会话。
+    return new_session("birefnet-general-lite", providers=["CPUExecutionProvider"])
+
+
 def subject_mask(image: Image.Image) -> Image.Image:
     try:
-        from rembg import new_session, remove
+        from rembg import remove
     except ImportError as exc:
         raise ValueError('自动主体抠图需要本地模型，先安装 "rembg[cpu]" 或提供 --mask。') from exc
     cache = Path(sys.prefix) / "models"
     if (cache / "models" / "birefnet-general-lite" / "birefnet-general-lite.onnx").is_file():
         os.environ.setdefault("U2NET_HOME", str(cache))
-    session = new_session("birefnet-general-lite", providers=["CPUExecutionProvider"])
+    session = model_session(os.environ.get("U2NET_HOME"))
     mask = remove(image.convert("RGB"), session=session, only_mask=True).convert("L")
     low, high = mask.getextrema()
     if mask.size != image.size or low >= 235 or high < 32:
@@ -334,22 +343,35 @@ def convert_image(source: Path, *, plan: Path | None = None, mask_path: Path | N
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="从 PNG 或 JPG 提取图层并导出 PSD。")
-    parser.add_argument("source", type=Path)
-    parser.add_argument("--out", type=Path, help="PSD 输出路径")
+    parser.add_argument("sources", type=Path, nargs="+")
+    destinations = parser.add_mutually_exclusive_group()
+    destinations.add_argument("--out", type=Path, help="单文件的 PSD 输出路径")
+    destinations.add_argument("--out-dir", type=Path, help="保存批量转换的 PSD")
     masks = parser.add_mutually_exclusive_group()
     masks.add_argument("--mask", type=Path, help="核验过的主体 PNG 遮罩")
     masks.add_argument("--plan", type=Path, help="指定语义图层的 UTF-8 JSON 文件")
     parser.add_argument("--review-dir", type=Path, help="保存每个抠图的透明 PNG 和棋盘底预览")
     parser.add_argument("--editable-masks", action="store_true", help="将前景透明度写为独立的 Photoshop 像素蒙版")
     args = parser.parse_args()
-    output = args.out or args.source.parent / "dist" / (args.source.stem + ".psd")
-    if output.suffix.lower() != ".psd":
-        parser.error("输出文件名需要以 .psd 结尾。")
-    data = convert_image(args.source, plan=args.plan, mask_path=args.mask, review_dir=args.review_dir,
-                         editable_masks=args.editable_masks)
-    output.parent.mkdir(parents=True, exist_ok=True)
-    write_artifact(output, data)
-    print(output.resolve())
+    batch = len(args.sources) > 1
+    if batch and (args.out or args.plan or args.mask):
+        parser.error("--out、--plan 和 --mask 适用于单个源文件。")
+    jobs = [(source, args.out or (args.out_dir or source.parent / "dist") / f"{source.stem}.psd")
+            for source in args.sources]
+    source_paths = {source.resolve() for source in args.sources}
+    resolved_outputs = {out.resolve() for _, out in jobs}
+    if len(resolved_outputs) != len(jobs) or resolved_outputs & source_paths:
+        parser.error("输出文件名重复或与原图路径相同。")
+    if args.review_dir and batch and len({source.stem.casefold() for source in args.sources}) != len(jobs):
+        parser.error("同名源图需要分批导出边缘核验图。")
+    for source, output in jobs:
+        if output.suffix.lower() != ".psd":
+            parser.error("输出文件名需要以 .psd 结尾。")
+        data = convert_image(source, plan=args.plan, mask_path=args.mask, review_dir=args.review_dir,
+                             editable_masks=args.editable_masks)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        write_artifact(output, data)
+        print(output.resolve())
 
 
 if __name__ == "__main__":
