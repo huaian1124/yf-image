@@ -1,4 +1,5 @@
 from io import BytesIO
+import sys
 
 from PIL import Image, ImageChops
 from psd_tools import PSDImage
@@ -98,22 +99,24 @@ def collect_layers(poster, *, full_capture: bool):
     }""", full_capture)
 
 
-def clipped_inner_edge(pixels: Image.Image, clip: dict, canvas: tuple[int, int]) -> bool:
+def clipped_inner_edge(pixels: Image.Image, origin: tuple[int, int], canvas: tuple[int, int]) -> bool:
     bounds = pixels.getchannel("A").getbbox()
     if bounds is None:
         return False
     left, top, right, bottom = bounds
-    return ((left == 0 and clip["x"] > 0) or (top == 0 and clip["y"] > 0)
-            or (right == pixels.width and clip["x"] + pixels.width < canvas[0])
-            or (bottom == pixels.height and clip["y"] + pixels.height < canvas[1]))
+    ox, oy = origin
+    return ((left == 0 and ox > 0) or (top == 0 and oy > 0)
+            or (right == pixels.width and ox + pixels.width < canvas[0])
+            or (bottom == pixels.height and oy + pixels.height < canvas[1]))
 
 
 def export_layers(page, poster, flattened: bytes | None, *, report: dict | None = None,
-                  full_capture: bool = False) -> bytes:
+                  full_capture: bool = False, scale: float = 1.0) -> bytes:
     layers = collect_layers(poster, full_capture=full_capture)
     if not layers:
         raise ValueError("分层 PSD 需要把主视觉、文字等元素放在画布的直接子层。")
 
+    dpr = max(1.0, float(scale))
     snapshot = {"type": "png", "animations": "disabled"}
     reference = read_rgba(flattened or poster.screenshot(**snapshot))
     page.add_style_tag(content="""
@@ -145,11 +148,16 @@ def export_layers(page, poster, flattened: bytes | None, *, report: dict | None 
         for layer in layers:
             poster.evaluate(solo_script, layer["index"])
             clip = layer["clip"] if use_clips else None
+            origin = (0, 0)
             if clip is not None:
                 pixels = read_rgba(page.screenshot(**snapshot, clip=clip, omit_background=True))
                 capture_pixels += pixels.width * pixels.height
-                if (pixels.size != (clip["width"], clip["height"])
-                        or clipped_inner_edge(pixels, clip, reference.size)):
+                exp_w, exp_h = round(clip["width"] * dpr), round(clip["height"] * dpr)
+                origin = (round(clip["x"] * dpr), round(clip["y"] * dpr))
+                if (abs(pixels.width - exp_w) > 1 or abs(pixels.height - exp_h) > 1
+                        or origin[0] + pixels.width > reference.width
+                        or origin[1] + pixels.height > reference.height
+                        or clipped_inner_edge(pixels, origin, reference.size)):
                     clip = None
             if clip is None:
                 pixels = read_rgba(poster.screenshot(**snapshot, omit_background=True))
@@ -157,7 +165,6 @@ def export_layers(page, poster, flattened: bytes | None, *, report: dict | None 
                 origin = (0, 0)
                 full += 1
             else:
-                origin = (clip["x"], clip["y"])
                 clipped += 1
             if add_pixel_layer(psd, pixels, layer["name"], origin=origin) is not None:
                 composite.alpha_composite(pixels, dest=origin)
@@ -180,7 +187,8 @@ def export_layers(page, poster, flattened: bytes | None, *, report: dict | None 
         report["psd"] = {
             "layers": [layer.name for layer in psd], "clipped_layers": clipped, "full_layers": full,
             "capture_pixels": capture_pixels, "full_canvas_baseline_pixels": canvas_pixels * len(layers),
-            "fallback": fallback, "pixels_over_tolerance": large_diff,
+            "fallback": fallback, "pixels_over_tolerance": large_diff, "scale": dpr,
+            "pixel_size": list(reference.size),
         }
     data = encode_psd(psd, merged_preview=composite)
     reopened = PSDImage.open(BytesIO(data))

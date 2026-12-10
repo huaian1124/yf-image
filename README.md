@@ -1,6 +1,6 @@
-# yf-image
+# yf-image v2.0.0
 
-yf-image 是一项海报制作技能。它按任务选择 AI 生图、参考稿还原、可改字排版或同主题多尺寸制作，也可以把已有 PNG/JPG 直接拆成分层 PSD。新稿的标题、日期、价格和地点用真实文字排版，方便核对和后续改稿。
+yf-image 是一项面向活动海报、产品宣传图、招募图、社媒封面与学术海报的开源制作技能。**v2.0.0** 在原有离线改字 HTML、多尺寸批量导出、局部截图分层 PSD 与 `image_to_psd.py` 批量抠图/16 位可编辑蒙版基础上，全面引入 **OKLCH 平面审美与反 AI 味工程内核**：内置 7 套零 Tailwind 策展色板、参考图视觉 DNA 自动抽色器（`extract_palette.py`）、出版级三轨字体与同心圆角、真 2K 超清渲染与分层 PSD 倍率同步（`--scale 2` / `2k-*`）、实测像素 WCAG 文字对比度与反 AI 味强门禁（`--strict-aesthetic`），以及全彩/黑白灰度分层审计（`aesthetic_audit.py`）。新稿标题、日期、价格和地点均用真实文字排版，方便核对和后续改稿。
 
 **[下载技能安装包](https://github.com/huaian1124/yf-image/releases/latest/download/yf-image.zip)** · [海报制作演示](https://github.com/huaian1124/yf-image/releases/download/v1.0.0/yf-image-demo.zip) · [PNG/JPG 分层与蒙版演示](https://github.com/huaian1124/yf-image/releases/latest/download/yf-image-psd-demo.zip) · [版本发布说明](https://github.com/huaian1124/yf-image/releases/latest)
 
@@ -70,14 +70,19 @@ python -X utf8 "<技能目录>/scripts/poster.py" --doctor --formats psd
 解压演示包，进入其中的 `yf-image-demo` 目录。使用解压后的技能目录里的脚本，输入 `poster.html` 即可重新导出。
 
 ```sh
-python -X utf8 "<技能目录>/scripts/poster.py" poster.html --size 1080x1350 --formats html,png,psd
-python -X utf8 "<技能目录>/scripts/poster.py" poster.html --size 210x297mm --formats pdf
+python -X utf8 "<技能目录>/scripts/extract_palette.py" ref.jpg --out theme.json --compact
+python -X utf8 "<技能目录>/scripts/poster.py" poster.html --size 1080x1350 --scale 2 --formats html,png,psd --strict-aesthetic --json
+python -X utf8 "<技能目录>/scripts/poster.py" poster.html --size a4 --theme theme.json --formats pdf
+python -X utf8 "<技能目录>/scripts/aesthetic_audit.py" dist --compact
 ```
+
+维护者可运行 `python tests/run_all.py` 按依赖智能路由并并发执行全部自动化测试。
 
 默认结果在源稿旁的 `dist/`。留历史版本可加 `--out-dir`。在工作台终端无法启动浏览器时，可先构建 HTML，再用允许启动浏览器的本机终端出图。更完整的排版标记、分层方式和故障处理见[构建与导出](yf-image/references/build.md)与[工作台安装说明](yf-image/references/install.md)。
 
 ## 验证范围
 
+- **v2.0.0** 实测跑通 7 套策展色板零 Tailwind 校验、`extract_palette.py` 对《入夜见花》实拍图视觉 DNA 抽色、`poster.py --scale 2` 输出 `2160×2700` 真 2K 海报与 2K 局部截图分层 PSD（叠合通道最大差值 <= 2）、`--strict-aesthetic` 实测像素 WCAG 对比度与反 AI 味拦截、`aesthetic_audit.py` 全彩+黑白灰度对照拼图与 `P99-P01` 分层量化，并通过全量并发自动化测试与独立视觉 QA 审查。
 - v1.2.0 在全新 Windows 项目里用新版安装包完成依赖初始化，重新跑通五种海报输出、JPG 自动抠图、PNG 语义分层和透明 PSD 回读。透明样例的内嵌预览和按层重算保留相同 Alpha，蒙版可另存并回读。
 - v1.1.0 实测由 JPG 自动提取主体与修补背景，以及从一张 PNG 海报精拆 8 层。PSD 回读验证了原画布、中文层名、隐藏的原图备份及逐层叠合，两份样例的最大通道差值均为 1。透明 PNG 另测了镂空和软边。
 

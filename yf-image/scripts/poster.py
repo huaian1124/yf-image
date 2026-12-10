@@ -10,9 +10,24 @@ from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from html import escape
 from html.parser import HTMLParser
+from io import BytesIO
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from urllib.parse import unquote, urlsplit
+
+SCRIPTS_DIR = Path(__file__).resolve().parent
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+from palette import (
+    AI_PURPLE_BLUE_HEXES,
+    CURATED_PALETTES,
+    FONT_PRESETS,
+    build_base_css_tokens,
+    contrast_ratio,
+    detect_tailwind_hexes,
+    relative_luminance,
+    resolve_theme,
+)
 
 ASSETS = Path(__file__).resolve().parents[1] / "assets"
 IMAGE_TYPES = {
@@ -25,6 +40,21 @@ BLOCKED_TAGS = {"base", "embed", "form", "frame", "iframe", "link", "object", "s
 CSS_URL = re.compile(r"""url\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s]+))\s*\)""", re.I)
 GENERATED = re.compile(r"<!-- yf-image:(head|editor) -->.*?<!-- /yf-image:\1 -->", re.S)
 FORMAT_NAMES = {"html", "png", "jpg", "pdf", "psd"}
+SIZE_ALIASES = {
+    "2k-portrait": "1620x2160",
+    "2k-square": "2048x2048",
+    "2k-landscape": "2560x1440",
+    "a4": "210x297mm",
+    "a3": "297x420mm",
+}
+EMOJI_RE = re.compile(r"[\U0001F300-\U0001FAFF\u2600-\u26FF\u2700-\u27BF]")
+CLICHE_NAME_RE = re.compile(
+    r"(?i)\b(?:sarah\s+chen|marcus\s+chen|alex\s+rivera|emily\s+zhang|elena\s+rostova|john\s+doe|jane\s+doe|acme\s+corp|techcorp|innovatex)\b|某某科技|示例有限公司"
+)
+TOOL_LEAK_RE = re.compile(
+    r"(?i)\b(?:yf-?image|demo|placeholder|todo|v\d+\.\d+\.\d+)\b|(?:模板|工具|版本|极简)自测|极简样例|待补充|占位文字"
+)
+RGB_CSS_RE = re.compile(r"rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)")
 
 
 @dataclass(frozen=True)
@@ -44,10 +74,22 @@ class Size:
 
 
 def parse_size(raw: str) -> Size:
-    match = re.fullmatch(r"([1-9]\d*)[x×]([1-9]\d*)(px|mm)?", raw.strip().lower())
+    token = raw.strip().lower()
+    token = SIZE_ALIASES.get(token, token)
+    match = re.fullmatch(r"([1-9]\d*)[x×]([1-9]\d*)(px|mm)?", token)
     if not match:
-        raise argparse.ArgumentTypeError("尺寸示例 1080x1350 或 210x297mm")
+        raise argparse.ArgumentTypeError("尺寸示例 1080x1350、210x297mm 或 2k-portrait/2k-square/2k-landscape/a4")
     return Size(int(match[1]), int(match[2]), match[3] or "px")
+
+
+def parse_scale(raw: str) -> float:
+    try:
+        value = float(raw)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("倍率须为 1 至 3 之间的数字，如 1、1.5 或 2") from exc
+    if not (1.0 <= value <= 3.0):
+        raise argparse.ArgumentTypeError("倍率须在 1.0 至 3.0 之间")
+    return value
 
 
 def parse_formats(raw: str) -> tuple[str, ...]:
@@ -65,6 +107,8 @@ class LocalLayout(HTMLParser):
         self.cache: dict[Path, str] = {}
         self.poster_count = 0
         self.in_style = False
+        self.declared_palette: str | None = None
+        self.declared_font: str | None = None
 
     def embed(self, raw: str) -> str:
         value = raw.strip()
@@ -107,6 +151,10 @@ class LocalLayout(HTMLParser):
                 raise ValueError(f"请从源稿移除 {key} 属性。")
             if key == "data-yf-poster":
                 self.poster_count += 1
+            if key == "data-yf-palette" and value:
+                self.declared_palette = value.strip().lower()
+            if key == "data-yf-font" and value:
+                self.declared_font = value.strip().lower()
             if value is not None and key == "src":
                 value = self.embed(value)
             if value is not None and key == "style":
@@ -142,13 +190,26 @@ class LocalLayout(HTMLParser):
         self.parts.append(f"<!{decl}>")
 
 
-def prepare_html(source: Path) -> tuple[str, str]:
+def prepare_html(
+    source: Path,
+    *,
+    palette_name: str | None = None,
+    theme_path: Path | None = None,
+    font_style: str | None = None,
+) -> tuple[str, str]:
     layout = LocalLayout(source.resolve().parent)
     layout.feed(GENERATED.sub("", source.read_text(encoding="utf-8-sig")))
     layout.close()
     content = "".join(layout.parts)
     if layout.poster_count != 1 or not all(tag in content for tag in ("<head>", "</head>", "</body>")):
         raise ValueError("源稿须为完整 HTML 文档，且包含一个 data-yf-poster 画布。")
+
+    theme = resolve_theme(
+        palette_name=palette_name or layout.declared_palette,
+        theme_path=theme_path,
+        font_style=font_style or layout.declared_font,
+    )
+    base_css = build_base_css_tokens(theme)
 
     editor = (ASSETS / "editor.html").read_text(encoding="utf-8").strip()
     script = editor.split("<script>", 1)[1].split("</script>", 1)[0]
@@ -164,8 +225,8 @@ def prepare_html(source: Path) -> tuple[str, str]:
     )
     prefix, _, rest = content.partition("<head>")
     suffix = (
-        "body{margin:0}[data-yf-poster]{box-sizing:border-box;width:var(--yf-width);height:var(--yf-height)}"
-        "</style><!-- /yf-image:head -->" + rest.rsplit("</body>", 1)[0]
+        f"body{{margin:0}}[data-yf-poster]{{box-sizing:border-box;width:var(--yf-width);height:var(--yf-height)}}"
+        f"{base_css}</style><!-- /yf-image:head -->" + rest.rsplit("</body>", 1)[0]
         + f"\n<!-- yf-image:editor -->\n{editor}\n<!-- /yf-image:editor -->\n</body></html>\n"
     )
     return prefix + "<head>" + head, suffix
@@ -176,8 +237,18 @@ def sized_html(prepared: tuple[str, str], size: Size) -> str:
     return f"{before}--yf-width:{size.width}{size.unit};--yf-height:{size.height}{size.unit}}}{after}"
 
 
-def build_html(source: Path, size: Size) -> str:
-    return sized_html(prepare_html(source), size)
+def build_html(
+    source: Path,
+    size: Size,
+    *,
+    palette_name: str | None = None,
+    theme_path: Path | None = None,
+    font_style: str | None = None,
+) -> str:
+    return sized_html(
+        prepare_html(source, palette_name=palette_name, theme_path=theme_path, font_style=font_style),
+        size,
+    )
 
 
 @contextmanager
@@ -210,15 +281,231 @@ class CanvasError(ValueError):
         super().__init__("画布检查未通过\n" + "\n".join(issue["message"] for issue in issues))
 
 
-def render(html: str, size: Size, formats: tuple[str, ...], *,
-           report: dict | None = None, full_psd_capture: bool = False) -> dict[str, bytes]:
+def _css_rgb_to_tuple(raw: str) -> tuple[int, int, int] | None:
+    m = RGB_CSS_RE.search(raw or "")
+    if not m:
+        return None
+    return int(m.group(1)), int(m.group(2)), int(m.group(3))
+
+
+def _audit_poster_aesthetics(
+    page,
+    png_bytes: bytes,
+    size: Size,
+    *,
+    scale: float,
+    academic: bool = False,
+) -> dict:
+    """执行海报反 AI 味硬门禁（Tailwind/紫蓝/Emoji/假名/工具泄露/文字墙/低清拉伸图）与实测像素 WCAG 对比度检验。"""
+    from PIL import Image
+
+    dom_meta = page.evaluate("""() => {
+        const poster = document.querySelector('[data-yf-poster]');
+        const box = poster.getBoundingClientRect();
+        const colors = new Set();
+        const collectColor = val => {
+            if (!val || val === 'transparent' || val === 'rgba(0, 0, 0, 0)') return;
+            const m = val.match(/rgba?\\((\\d+),\\s*(\\d+),\\s*(\\d+)/);
+            if (!m) return;
+            const hex = [1, 2, 3].map(i => Number(m[i]).toString(16).padStart(2, '0')).join('').toUpperCase();
+            if (hex !== '000000' && hex !== 'FFFFFF') colors.add(hex);
+        };
+        for (const el of [poster, ...poster.querySelectorAll('*')]) {
+            const st = getComputedStyle(el);
+            if (st.display === 'none' || st.visibility === 'hidden') continue;
+            collectColor(st.color);
+            collectColor(st.backgroundColor);
+            collectColor(st.borderTopColor);
+            const bgImg = st.backgroundImage || '';
+            for (const m of bgImg.matchAll(/rgba?\\((\\d+),\\s*(\\d+),\\s*(\\d+)/g)) {
+                const hex = [1, 2, 3].map(i => Number(m[i]).toString(16).padStart(2, '0')).join('').toUpperCase();
+                if (hex !== '000000' && hex !== 'FFFFFF') colors.add(hex);
+            }
+        }
+        const fields = [];
+        for (const el of poster.querySelectorAll('[data-yf-edit]')) {
+            const st = getComputedStyle(el);
+            const r = el.getBoundingClientRect();
+            const txt = (el.innerText || '').trim();
+            if (!txt) continue;
+            fields.push({
+                field: el.dataset.yfEdit,
+                text: txt,
+                color: st.color,
+                fontSize: parseFloat(st.fontSize) || 16,
+                fontWeight: parseInt(st.fontWeight, 10) || 400,
+                bbox: [Math.round(r.x - box.x), Math.round(r.y - box.y), Math.round(r.width), Math.round(r.height)],
+            });
+        }
+        const images = [];
+        for (const img of poster.querySelectorAll('img')) {
+            const r = img.getBoundingClientRect();
+            images.push({
+                alt: img.alt || '',
+                naturalWidth: img.naturalWidth || 0,
+                naturalHeight: img.naturalHeight || 0,
+                renderWidth: Math.round(r.width),
+                renderHeight: Math.round(r.height),
+            });
+        }
+        const allText = (poster.innerText || '').trim();
+        return {colors: [...colors], fields, images, allText};
+    }""")
+
+    flags: set[str] = set()
+    blocking_issues: list[dict] = []
+    warnings: list[dict] = []
+    all_colors = set(dom_meta["colors"])
+
+    def add_issue(code: str, message: str, *, blocking: bool = False, extra: dict | None = None):
+        entry = {
+            "code": code, "size": size.label, "message": message,
+            "fix_ref": f"references/build.md#{code}", **(extra or {}),
+        }
+        flags.add(code)
+        if blocking:
+            blocking_issues.append(entry)
+        else:
+            warnings.append(entry)
+
+    # 1. Tailwind 默认原值与 AI 紫蓝渐变检测
+    tw_hits = detect_tailwind_hexes(all_colors)
+    if len(tw_hits) >= 3:
+        add_issue(
+            "tailwind-default-palette",
+            f"命中 {len(tw_hits)} 个 Tailwind 默认原值色（{', '.join(tw_hits[:5])}），建议改用策展色板或 extract_palette.py 抽色。",
+            blocking=True,
+        )
+    pb_hits = sorted(all_colors & AI_PURPLE_BLUE_HEXES)
+    if len(pb_hits) >= 2:
+        add_issue(
+            "ai-purple-gradient",
+            f"检测到 AI 紫蓝默认科技配色（{', '.join(pb_hits[:4])}），建议改用克制平面策展色板。",
+        )
+
+    # 2. 文案 Anti-Slop：工具/DEMO 残留、AI 假人名、Emoji 刷屏、文字墙
+    all_text = dom_meta["allText"]
+    m_leak = TOOL_LEAK_RE.search(all_text)
+    if m_leak:
+        add_issue("tool-or-demo-leak", f"画布中残留工具名/版本号/DEMO 占位痕迹：{m_leak.group(0)}", blocking=True)
+    m_cliche = CLICHE_NAME_RE.search(all_text)
+    if m_cliche:
+        add_issue("ai-cliche-names", f"检测到 AI 模板假名/假公司占位：{m_cliche.group(0)}", blocking=True)
+    emojis = EMOJI_RE.findall(all_text)
+    if len(emojis) >= 3:
+        add_issue("emoji-spam", f"画布出现 {len(emojis)} 枚装饰性 Emoji，正式海报建议改用几何标识或排版符号。")
+
+    max_field_limit = 380 if academic else 160
+    max_total_limit = 1800 if academic else 420
+    compact_total = len(re.sub(r"\s+", "", all_text))
+    overloaded_field = None
+    for f in dom_meta["fields"]:
+        flen = len(re.sub(r"\s+", "", f["text"]))
+        if flen > max_field_limit:
+            overloaded_field = (f["field"], flen)
+            break
+    if overloaded_field or compact_total > max_total_limit:
+        detail = f"字段 {overloaded_field[0]} 达 {overloaded_field[1]} 字" if overloaded_field else f"全幅累计 {compact_total} 字"
+        add_issue("wall-of-text", f"海报文字密度过高（{detail}），建议精炼层级或学术稿启用 --academic。")
+
+    # 3. 低清图片拉伸预警（忽略 <64px 装饰小图标/单测 1x1 桩图）
+    for img in dom_meta["images"]:
+        nw = img["naturalWidth"]
+        req_w = round(img["renderWidth"] * scale)
+        if nw >= 64 and req_w >= 120 and nw < req_w * 0.85:
+            add_issue(
+                "low-res-image",
+                f"素材 {img['alt'] or '图片'} 原宽 {nw}px 小于导出物理宽 {req_w}px，放大易模糊发虚。",
+            )
+
+    # 4. 基于渲染 PNG 的实测像素 WCAG 文字对比度校验
+    with Image.open(BytesIO(png_bytes)) as im:
+        rgb_im = im.convert("RGB")
+        pw, ph = rgb_im.size
+        px_access = rgb_im.load()
+        for f in dom_meta["fields"]:
+            fg = _css_rgb_to_tuple(f["color"])
+            if fg is None:
+                continue
+            bx, by, bw, bh = f["bbox"]
+            if bw <= 4 or bh <= 4:
+                continue
+            x0 = max(0, min(pw - 1, round(bx * scale)))
+            y0 = max(0, min(ph - 1, round(by * scale)))
+            x1 = max(x0 + 1, min(pw - 1, round((bx + bw) * scale)))
+            y1 = max(y0 + 1, min(ph - 1, round((by + bh) * scale)))
+            # 在文字框外缘 2px 环带采样背景像素，规避字形笔画自身干扰
+            ring_x0, ring_y0 = max(0, x0 - 2), max(0, y0 - 2)
+            ring_x1, ring_y1 = min(pw - 1, x1 + 2), min(ph - 1, y1 + 2)
+            samples: list[tuple[int, int, int]] = []
+            step_x = max(1, (ring_x1 - ring_x0) // 10)
+            step_y = max(1, (ring_y1 - ring_y0) // 6)
+            for sx in range(ring_x0, ring_x1 + 1, step_x):
+                samples.append(px_access[sx, ring_y0])
+                samples.append(px_access[sx, ring_y1])
+            for sy in range(ring_y0, ring_y1 + 1, step_y):
+                samples.append(px_access[ring_x0, sy])
+                samples.append(px_access[ring_x1, sy])
+            if not samples:
+                continue
+            # 过滤与前景色极近的像素后取背景中位亮度像素算 WCAG 对比度
+            bg_candidates = [c for c in samples if abs(c[0] - fg[0]) + abs(c[1] - fg[1]) + abs(c[2] - fg[2]) > 24] or samples
+            bg_candidates.sort(key=relative_luminance)
+            bg_med = bg_candidates[len(bg_candidates) // 2]
+            cr = round(contrast_ratio(fg, bg_med), 2)
+            is_large = f["fontSize"] >= 24.0 or (f["fontSize"] >= 18.66 and f["fontWeight"] >= 700)
+            min_cr = 3.0 if is_large else 4.5
+            if cr < min_cr:
+                add_issue(
+                    "low-contrast-text",
+                    f"文字 {f['field']} 与背景实测对比度仅 {cr}:1（低于 WCAG {min_cr}:1），请加暗晕或调高对比。",
+                    blocking=True,
+                    extra={"field": f["field"], "bbox": f["bbox"], "contrast": cr, "required": min_cr},
+                )
+
+    return {
+        "ok": len(blocking_issues) == 0,
+        "flags": sorted(flags),
+        "blocking_issues": blocking_issues,
+        "warnings": warnings,
+    }
+
+
+def render(
+    html: str,
+    size: Size,
+    formats: tuple[str, ...],
+    *,
+    report: dict | None = None,
+    full_psd_capture: bool = False,
+    scale: float = 1.0,
+    audit_aesthetic: bool = False,
+    strict_aesthetic: bool = False,
+    academic: bool = False,
+) -> dict[str, bytes]:
     with open_browser() as browser:
-        return render_in_browser(browser, html, size, formats, report=report, full_psd_capture=full_psd_capture)
+        return render_in_browser(
+            browser, html, size, formats,
+            report=report, full_psd_capture=full_psd_capture, scale=scale,
+            audit_aesthetic=audit_aesthetic, strict_aesthetic=strict_aesthetic, academic=academic,
+        )
 
 
-def render_in_browser(browser, html: str, size: Size, formats: tuple[str, ...], *,
-                      report: dict | None = None, full_psd_capture: bool = False) -> dict[str, bytes]:
-    page = browser.new_page(viewport=size.viewport, offline=True, device_scale_factor=1)
+def render_in_browser(
+    browser,
+    html: str,
+    size: Size,
+    formats: tuple[str, ...],
+    *,
+    report: dict | None = None,
+    full_psd_capture: bool = False,
+    scale: float = 1.0,
+    audit_aesthetic: bool = False,
+    strict_aesthetic: bool = False,
+    academic: bool = False,
+) -> dict[str, bytes]:
+    dpr = max(1.0, float(scale))
+    page = browser.new_page(viewport=size.viewport, offline=True, device_scale_factor=dpr)
     try:
         page.set_content(html, wait_until="load")
         page.emulate_media(media="screen")
@@ -269,8 +556,18 @@ def render_in_browser(browser, html: str, size: Size, formats: tuple[str, ...], 
                                 "message": "画布实际尺寸与目标尺寸不符，请检查源稿的尺寸样式。",
                                 "fix_ref": "references/build.md#canvas-size"}])
         outputs = {}
+        png_for_audit: bytes | None = None
         if "png" in formats:
             outputs["png"] = poster.screenshot(type="png", animations="disabled")
+            png_for_audit = outputs["png"]
+        if audit_aesthetic or strict_aesthetic:
+            if png_for_audit is None:
+                png_for_audit = poster.screenshot(type="png", animations="disabled")
+            aes = _audit_poster_aesthetics(page, png_for_audit, size, scale=dpr, academic=academic)
+            if report is not None:
+                report["aesthetic"] = aes
+            if strict_aesthetic and aes["blocking_issues"]:
+                raise CanvasError(aes["blocking_issues"])
         if "jpg" in formats:
             outputs["jpg"] = poster.screenshot(type="jpeg", quality=94, animations="disabled")
         if "pdf" in formats:
@@ -280,7 +577,7 @@ def render_in_browser(browser, html: str, size: Size, formats: tuple[str, ...], 
             from psd_export import export_layers
 
             outputs["psd"] = export_layers(page, poster, outputs.get("png"), report=report,
-                                           full_capture=full_psd_capture)
+                                           full_capture=full_psd_capture, scale=dpr)
         return outputs
 
     finally:
@@ -298,19 +595,29 @@ def write_artifact(path: Path, content: bytes) -> None:
             temp.unlink(missing_ok=True)
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="构建离线可编辑海报，导出本地交付文件。")
     parser.add_argument("source", nargs="?", type=Path, help="海报源稿 HTML")
     dimensions = parser.add_mutually_exclusive_group()
     dimensions.add_argument("--size", type=parse_size, default=parse_size("1080x1350"))
     dimensions.add_argument("--sizes", help="用逗号分隔多个尺寸，共用一次 Chromium 启动")
     parser.add_argument("--formats", type=parse_formats, default=("html", "png"))
+    parser.add_argument("--scale", type=parse_scale, default=1.0,
+                        help="输出物理像素倍率（默认 1，传 2 可将 1080x1350 直接导出 2160x2700 真 2K 超清图与 PSD）")
+    parser.add_argument("--palette", choices=sorted(CURATED_PALETTES), help="注入 7 套零 Tailwind 策展色板之一")
+    parser.add_argument("--theme", type=Path, help="加载 extract_palette.py 生成的 theme.json")
+    parser.add_argument("--font-style", choices=sorted(FONT_PRESETS), help="注入平面海报三轨字体预设")
+    parser.add_argument("--audit-aesthetic", action="store_true",
+                        help="执行反 AI 味检测（Tailwind/紫蓝/Emoji/假名/文字墙/低清图）与实测像素 WCAG 对比度审计")
+    parser.add_argument("--strict-aesthetic", action="store_true",
+                        help="开启审美审计并将 Tailwind 原值、工具痕迹、AI 假名与 WCAG 低对比升级为阻断错误")
+    parser.add_argument("--academic", action="store_true", help="学术海报模式（放宽文字墙字数上限）")
     parser.add_argument("--out-dir", type=Path)
     parser.add_argument("--json", action="store_true", help="输出简明的产物和检查结果")
     parser.add_argument("--report", type=Path, help="保存完整 JSON 验收报告")
     parser.add_argument("--full-psd-capture", action="store_true", help="以完整画布逐层截图，用于疑难 PSD 对照")
     parser.add_argument("--doctor", action="store_true", help="测试当前环境能否实际启动 Chromium")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.json and hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     if args.doctor:
@@ -344,16 +651,23 @@ def main() -> None:
             parser.error("报告必须使用独立的文件路径。")
     current_size = None
     try:
-        prepared = prepare_html(args.source)
-        with (nullcontext() if args.formats == ("html",) else open_browser()) as browser:
+        prepared = prepare_html(
+            args.source, palette_name=args.palette, theme_path=args.theme, font_style=args.font_style,
+        )
+        need_browser = (args.formats != ("html",)) or args.audit_aesthetic or args.strict_aesthetic
+        with (nullcontext() if not need_browser else open_browser()) as browser:
             for size in sizes:
                 current_size = size.label
                 html = sized_html(prepared, size)
                 outputs = {"html": html.encode("utf-8")} if "html" in args.formats else {}
-                receipt = {"size": current_size}
+                receipt = {"size": current_size, "scale": args.scale}
                 if browser is not None:
-                    outputs.update(render_in_browser(browser, html, size, args.formats, report=receipt,
-                                                     full_psd_capture=args.full_psd_capture))
+                    outputs.update(render_in_browser(
+                        browser, html, size, args.formats, report=receipt,
+                        full_psd_capture=args.full_psd_capture, scale=args.scale,
+                        audit_aesthetic=args.audit_aesthetic, strict_aesthetic=args.strict_aesthetic,
+                        academic=args.academic,
+                    ))
                 data["renders"].append(receipt)
                 out.mkdir(parents=True, exist_ok=True)
                 for suffix, content in outputs.items():
