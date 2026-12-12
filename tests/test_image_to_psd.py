@@ -14,7 +14,7 @@ from psd_tools.constants import Tag
 SCRIPTS = Path(__file__).resolve().parents[1] / "yf-image" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
-from image_to_psd import convert_image
+from image_to_psd import convert_image, main
 
 
 class ImageToPsdTests(unittest.TestCase):
@@ -27,6 +27,20 @@ class ImageToPsdTests(unittest.TestCase):
         path = self.root / "分层.json"
         path.write_text(json.dumps(layers, ensure_ascii=False), encoding="utf-8")
         return path
+
+    def test_review_never_overwrites_the_mask(self):
+        source = self.root / "素材.png"
+        mask = self.root / "素材-01-透明.png"
+        Image.new("RGBA", (10, 10), (20, 50, 80, 128)).save(source)
+        Image.new("L", (10, 10), 255).save(mask)
+        before = mask.read_bytes()
+        with self.assertRaisesRegex(ValueError, "核验图"):
+            convert_image(source, mask_path=mask, review_dir=self.root)
+        args = ["image_to_psd.py", str(source), str(mask), "--review-dir", str(self.root)]
+        with patch.object(sys, "argv", args), self.assertRaises(SystemExit) as error:
+            main()
+        self.assertEqual(error.exception.code, 2)
+        self.assertEqual(mask.read_bytes(), before)
 
     def test_transparent_png_preserves_holes_and_soft_edges(self):
         source = self.root / "透明素材.png"

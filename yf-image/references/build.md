@@ -1,8 +1,10 @@
-# 构建与导出（v2.0.0）
+# 构建与导出（v2.0.1）
 
 ## 准备源稿
 
 在项目里维护 `poster.html` 和 `assets/`。可从 [starter.html](../assets/starter.html) 起步，再按设计重写排版。源稿采用完整的 UTF-8 HTML、内联 CSS 和本地相对素材路径。把唯一的海报根元素标为 `data-yf-poster`，可选附加 `data-yf-palette="<策展色板>"` 与 `data-yf-font="editorial-tech|poster-bold|literary|academic"`。将需要浏览器改字的纯文本元素标为 `data-yf-edit="字段名"`。引擎自动注入零副作用的光学排版、三轨字体变量与同心圆角 Tokens（`--r-outer`/`--r-pad`/`--r-inner`、`.r-concentric-wrap`/`.r-concentric-inner`、`.num`、`.opt-list`）。
+
+离线源稿的 href 和 xlink:href 仅允许页内片段。theme.json 的 bg、ink、accent 使用三位或六位十六进制颜色，polarity 限 light 或 dark。输出、报告、素材与源稿分开存放，已有同名成品会被替换。仅处理已检查的静态源稿，勿把构建脚本当成通用 HTML 清洗工具。
 
 输出 HTML 内嵌本地图片和字体，在桌面浏览器打开后可以点「改文字」并点选字段。点「保存改稿 HTML」会下载独立源稿。把下载的 HTML 用作下一次导出的输入。
 
@@ -49,14 +51,29 @@ PSD 中各层为独立像素图层，可分别移动、隐藏和调整透明度�
 ### canvas-size
 核对目标宽高和画布节点的 CSS。打印用毫米尺寸，PSD 用像素尺寸。
 
-### tailwind-default-palette / ai-purple-gradient
-命中 Tailwind 默认原值或 AI 紫蓝双色；改用 `--palette` 7 套策展预设之一或用 `extract_palette.py` 从主图抽色。
+### tailwind-default-palette
+命中至少三种内置的 Tailwind 原值色。复核品牌要求，必要时用 --palette 或主图抽色替换。
+
+### ai-purple-gradient
+命中至少两种内置紫蓝色。这只是配色提醒，不能据此断定使用了渐变或生成工具。
 
 ### low-contrast-text
-文字前景色与渲染 PNG 周边背景像素实测 WCAG 对比度不足（大字 `<3.0:1` 或正文 `<4.5:1`）；为文字区添加羽化暗晕、提高字色明度或移至干净低细节区。
+检查 data-yf-edit 的纯文本行框，临时隐藏文字后每行采样 12×3 个背景点。按字色、Alpha 与祖先透明度估算前景，取最低比值，按 [WCAG 文字对比度](https://www.w3.org/WAI/WCAG22/Understanding/contrast-minimum.html) 阈值直接比较，普通文字为 4.5:1，大字为 3:1。检查报告的 contrast_fields 数量。无标记文字、图片内文字、渐变字、阴影、混合模式、复杂透明组和采样间隙需另验。报告通过不能证明整图合规。
 
-### tool-or-demo-leak / ai-cliche-names / emoji-spam / wall-of-text / low-res-image
-分别对应工具名/版本号/`DEMO` 泄露、AI 假人名占位、Emoji 刷屏、高密度文字墙以及素材原图宽度不足导出物理宽度的 85%；交付前按提示替换或升级高清图。
+### tool-or-demo-leak
+确认工具名、版本号或 DEMO 是否是正式文案，清理模板残留。
+
+### ai-cliche-names
+对照确认过的姓名、公司名，避免误删真实信息。
+
+### emoji-spam
+出现三枚以上匹配符号时检查是否影响阅读。
+
+### wall-of-text
+精简层级。学术稿可用 --academic 放宽长度限制。
+
+### low-res-image
+图片原宽不足导出物理宽度的 85% 时检查清晰度，必要时更换高分辨率原图。
 
 ### export-error
 先看报告的具体信息。核对输入、输出目录权限、浏览器及 PSD 依赖。叠合差异较大时把依赖彼此的视觉归到同一层。

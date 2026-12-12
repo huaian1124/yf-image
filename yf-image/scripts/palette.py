@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from pathlib import Path
 from typing import Any
 
@@ -238,7 +239,7 @@ def build_poster_palette(
         "polarity": "dark" if is_dark else "light",
         "bg": surfaces["surface_1"],
         "ink": semantic["text_primary"],
-        "accent": f"#{_parse_hex(accent_hex)[0]:02X}{_parse_hex(accent_hex)[1]:02X}{_parse_hex(accent_hex)[2]:02X}",
+        "accent": "#%02X%02X%02X" % _parse_hex(accent_hex),
         "accent_scale": accent_scale,
         "neutral_scale": neutral_scale,
         "surfaces": surfaces,
@@ -259,6 +260,16 @@ def resolve_theme(
     raw: dict[str, Any] = {}
     if theme_path is not None:
         raw = json.loads(theme_path.read_text(encoding="utf-8-sig"))
+        if not isinstance(raw, dict):
+            raise ValueError("主题须为 JSON 对象。")
+        for key in ("bg", "ink", "accent"):
+            if key in raw:
+                value = raw[key]
+                if not isinstance(value, str) or not re.fullmatch(r"#?(?:[0-9a-fA-F]{3}){1,2}", value.strip()):
+                    raise ValueError(f"主题 {key} 须为 #RGB 或 #RRGGBB。")
+                raw[key] = "#" + value.strip().lstrip("#")
+        if not isinstance(raw.get("palette", ""), str) or raw.get("polarity", "light") not in ("light", "dark"):
+            raise ValueError("主题 palette 须为预设名，polarity 须为 light 或 dark。")
     chosen_pal = (palette_name or raw.get("palette") or "").strip().lower()
     if chosen_pal and chosen_pal not in CURATED_PALETTES:
         raise ValueError(f"未知策展色板 {chosen_pal!r}，可选：{', '.join(CURATED_PALETTES)}")

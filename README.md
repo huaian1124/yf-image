@@ -1,8 +1,10 @@
-# yf-image v2.0.0
+# yf-image v2.0.1
 
-yf-image 是一项面向活动海报、产品宣传图、招募图、社媒封面与学术海报的开源制作技能。**v2.0.0** 在原有离线改字 HTML、多尺寸批量导出、局部截图分层 PSD 与 `image_to_psd.py` 批量抠图/16 位可编辑蒙版基础上，全面引入 **OKLCH 平面审美与反 AI 味工程内核**：内置 7 套零 Tailwind 策展色板、参考图视觉 DNA 自动抽色器（`extract_palette.py`）、出版级三轨字体与同心圆角、真 2K 超清渲染与分层 PSD 倍率同步（`--scale 2` / `2k-*`）、实测像素 WCAG 文字对比度与反 AI 味强门禁（`--strict-aesthetic`），以及全彩/黑白灰度分层审计（`aesthetic_audit.py`）。新稿标题、日期、价格和地点均用真实文字排版，方便核对和后续改稿。
+制作可改字的活动海报、商品宣传图、社媒封面与学术海报。支持参考图抽色、七套预设、多尺寸 HTML、PNG、JPG、PDF 和分层 PSD。已有 PNG/JPG 可单独抠图、分层并导出可编辑蒙版。
 
-**[下载技能安装包](https://github.com/huaian1124/yf-image/releases/latest/download/yf-image.zip)** · [海报制作演示](https://github.com/huaian1124/yf-image/releases/download/v1.0.0/yf-image-demo.zip) · [PNG/JPG 分层与蒙版演示](https://github.com/huaian1124/yf-image/releases/latest/download/yf-image-psd-demo.zip) · [版本发布说明](https://github.com/huaian1124/yf-image/releases/latest)
+本次修复源稿、素材与输出重名时的覆盖风险，校验外部主题色，限制离线链接。对比度检查改为临时隐藏字形后采样行内背景，计入文字透明度，使用未舍入的比值判定。只覆盖带 `data-yf-edit` 的文字，复杂背景仍需人工复核。[检查方法与限制](yf-image/references/build.md#low-contrast-text)
+
+**[下载技能安装包](https://github.com/huaian1124/yf-image/releases/latest/download/yf-image.zip)** · [海报制作演示](https://github.com/huaian1124/yf-image/releases/download/v1.0.0/yf-image-demo.zip) · [PNG/JPG 分层与蒙版演示](https://github.com/huaian1124/yf-image/releases/download/v1.6.0/yf-image-psd-demo.zip) · [版本发布说明](https://github.com/huaian1124/yf-image/releases/latest)
 
 ![入夜见花示例海报，浅色标题与白色昙花置于深绿色版面](examples/night-bloom.jpg)
 

@@ -266,6 +266,10 @@ def verify_psd(data: bytes, original: Image.Image, names: list[str], mask_names:
             raise ValueError("PSD 回读叠合与原图偏差过大，请检查图层遮罩或重叠区域。")
 
 
+def preview_paths(directory: Path, name: str, index: int) -> tuple[Path, Path]:
+    return (directory / f"{name}-{index:02d}-透明.png", directory / f"{name}-{index:02d}-边缘核验.png")
+
+
 def save_preview(directory: Path, name: str, index: int, pixels: Image.Image) -> None:
     bounds = pixels.getchannel("A").getbbox()
     if bounds is None:
@@ -274,10 +278,10 @@ def save_preview(directory: Path, name: str, index: int, pixels: Image.Image) ->
     rows, cols = np.ogrid[:crop.height, :crop.width]
     checks = np.where((rows // 16 + cols // 16) % 2, 176, 237).astype(np.uint8)
     underlay = Image.fromarray(checks).convert("RGBA")
-    for label, picture in (("透明", crop), ("边缘核验", Image.alpha_composite(underlay, crop))):
+    for path, picture in zip(preview_paths(directory, name, index), (crop, Image.alpha_composite(underlay, crop))):
         output = BytesIO()
         picture.save(output, "PNG")
-        write_artifact(directory / f"{name}-{index:02d}-{label}.png", output.getvalue())
+        write_artifact(path, output.getvalue())
 
 
 def convert_image(source: Path, *, plan: Path | None = None, mask_path: Path | None = None,
@@ -334,6 +338,10 @@ def convert_image(source: Path, *, plan: Path | None = None, mask_path: Path | N
     output = encode_psd(psd, transparent_preview=original if transparent else None)
     verify_psd(output, original, [layer.name for layer in psd], mask_names)
     if review_dir:
+        assets = {p.resolve() for spec in specs for p in (spec.mask, spec.background_image) if p}
+        if any(path.resolve() in assets for index in range(1, len(specs) + 1)
+               for path in preview_paths(review_dir, source.stem, index)):
+            raise ValueError("核验图会覆盖蒙版或背景素材，请另选核验目录。")
         review_dir.mkdir(parents=True, exist_ok=True)
         for index, (spec, pixels) in enumerate(reversed(layers), 1):
             print(f"{index:02d}  {spec.name}")
@@ -358,12 +366,15 @@ def main() -> None:
         parser.error("--out、--plan 和 --mask 适用于单个源文件。")
     jobs = [(source, args.out or (args.out_dir or source.parent / "dist") / f"{source.stem}.psd")
             for source in args.sources]
-    source_paths = {source.resolve() for source in args.sources}
+    source_paths = {path.resolve() for path in [*args.sources, args.mask, args.plan] if path}
     resolved_outputs = {out.resolve() for _, out in jobs}
     if len(resolved_outputs) != len(jobs) or resolved_outputs & source_paths:
-        parser.error("输出文件名重复或与原图路径相同。")
+        parser.error("输出文件名重复或与原图、蒙版或方案路径相同。")
     if args.review_dir and batch and len({source.stem.casefold() for source in args.sources}) != len(jobs):
         parser.error("同名源图需要分批导出边缘核验图。")
+    if args.review_dir and batch and any(path.resolve() in source_paths for source in args.sources
+                                         for path in preview_paths(args.review_dir, source.stem, 1)):
+        parser.error("核验图会覆盖批次原图，请另选核验目录。")
     for source, output in jobs:
         if output.suffix.lower() != ".psd":
             parser.error("输出文件名需要以 .psd 结尾。")

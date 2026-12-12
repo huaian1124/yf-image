@@ -99,6 +99,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--compact", action="store_true", help="输出单行紧凑 JSON 节省上下文 Token")
     args = parser.parse_args(argv)
 
+    if args.out and args.out.resolve() == args.image.resolve():
+        parser.error("主题文件不能覆盖参考图。")
     result = extract_visual_dna(args.image, title=args.title, font_style=args.font_style)
     if args.out:
         args.out.parent.mkdir(parents=True, exist_ok=True)

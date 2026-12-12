@@ -57,6 +57,14 @@ class PosterTests(unittest.TestCase):
                     build_html(self.source, self.size)
 
     def test_disallows_arbitrary_scripts_and_remote_css(self):
+        self.draft('<img src="data:image/png">')
+        with self.assertRaises(ValueError):
+            build_html(self.source, self.size)
+        self.draft('<a href="#menu">目录</a>')
+        self.assertIn('href="#menu"', build_html(self.source, self.size))
+        self.draft('<a href="https://example.org/">外链</a>')
+        with self.assertRaises(ValueError):
+            build_html(self.source, self.size)
         self.draft("<script>console.log(1)</script>")
         with self.assertRaises(ValueError):
             build_html(self.source, self.size)

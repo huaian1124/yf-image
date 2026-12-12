@@ -17,6 +17,7 @@ sys.path.insert(0, str(SCRIPTS))
 import aesthetic_audit
 import extract_palette
 import palette
+import poster
 from poster import build_html, parse_scale, parse_size, render
 
 
@@ -34,6 +35,53 @@ class V200AestheticsAnd2KTests(unittest.TestCase):
             encoding="utf-8",
         )
         return self.source
+
+    def test_theme_accepts_colors_only(self):
+        theme = self.root / "theme.json"
+        for raw in ([], {"ink": "red;display:none"}, {"bg": 123}, {"palette": []},
+                    {"accent": "#invalid"}, {"polarity": "wrong"}):
+            with self.subTest(raw=raw):
+                theme.write_text(json.dumps(raw), encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    palette.resolve_theme(theme_path=theme)
+        theme.write_text('{"ink":"#123","bg":"fafafa"}', encoding="utf-8")
+        self.assertEqual(palette.resolve_theme(theme_path=theme)["bg"], "#fafafa")
+
+    def test_outputs_must_preserve_sources_and_themes(self):
+        self.source = self.root / "poster-1080x1350.html"
+        self._draft("源稿")
+        theme = self.root / "theme.json"
+        theme.write_bytes(b"{}")
+        for args, path in ((["--out-dir", str(self.root)], self.source),
+                           (["--theme", str(theme), "--report", str(theme)], theme)):
+            with self.subTest(path=path):
+                before = path.read_bytes()
+                with self.assertRaises(SystemExit):
+                    poster.main([str(self.source), "--formats", "html", *args])
+                self.assertEqual(path.read_bytes(), before)
+        ref = self.root / "poster-1080x1350.png"
+        self._draft(f'<img src="{ref.name}">')
+        Image.new("RGB", (32, 32), "white").save(ref)
+        before = ref.read_bytes()
+        with self.assertRaisesRegex(ValueError, "素材"):
+            poster.main([str(self.source), "--formats", "png", "--out-dir", str(self.root)])
+        with self.assertRaises(ValueError):
+            aesthetic_audit.audit_targets([ref], out_sheet=ref)
+        with self.assertRaises(SystemExit):
+            extract_palette.main([str(ref), "--out", str(ref)])
+        self.assertEqual(ref.read_bytes(), before)
+
+    def test_contrast_threshold_and_translucent_text(self):
+        size = parse_size("360x200")
+        self._draft('<p data-yf-edit="临界" style="color:#767776">边界</p>'
+                    '<p data-yf-edit="透明" style="color:rgba(0,0,0,0.2)">浅字</p>'
+                    '<p data-yf-edit="底色" style="background:#222;color:#111">深色底</p>'
+                    '<p data-yf-edit="正常">深字</p>', 'main{background:white;padding:20px;color:black}')
+        report = {}
+        render(build_html(self.source, size), size, ("png",), audit_aesthetic=True, report=report)
+        issues = report["aesthetic"]["blocking_issues"]
+        self.assertEqual({i["field"] for i in issues}, {"临界", "透明", "底色"})
+        self.assertTrue(all(i["contrast"] < 4.5 for i in issues))
 
     def test_all_seven_curated_palettes_have_zero_tailwind_hexes_and_tinted_shadows(self) -> None:
         self.assertEqual(len(palette.CURATED_PALETTES), 7)

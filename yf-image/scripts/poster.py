@@ -25,7 +25,6 @@ from palette import (
     build_base_css_tokens,
     contrast_ratio,
     detect_tailwind_hexes,
-    relative_luminance,
     resolve_theme,
 )
 
@@ -54,7 +53,6 @@ CLICHE_NAME_RE = re.compile(
 TOOL_LEAK_RE = re.compile(
     r"(?i)\b(?:yf-?image|demo|placeholder|todo|v\d+\.\d+\.\d+)\b|(?:模板|工具|版本|极简)自测|极简样例|待补充|占位文字"
 )
-RGB_CSS_RE = re.compile(r"rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)")
 
 
 @dataclass(frozen=True)
@@ -114,9 +112,11 @@ class LocalLayout(HTMLParser):
         value = raw.strip()
         if value.startswith("#"):
             return value
-        if value.startswith("data:") and value.split(";base64,", 1)[0][5:] in MEDIA_TYPES.values():
-            if ";base64," in value:
+        if value.startswith("data:"):
+            mime, marker, payload = value[5:].partition(";base64,")
+            if marker and mime in MEDIA_TYPES.values() and re.fullmatch(r"[A-Za-z0-9+/]+={0,2}", payload):
                 return value
+            raise ValueError("内嵌素材须为受支持的 Base64 图片或字体。")
         url = urlsplit(value)
         relative = Path(unquote(url.path))
         if url.scheme or url.netloc or relative.anchor or not value:
@@ -149,6 +149,8 @@ class LocalLayout(HTMLParser):
         for key, value in attrs:
             if key in {"srcset", "http-equiv", "srcdoc", "background"} or key.startswith("on"):
                 raise ValueError(f"请从源稿移除 {key} 属性。")
+            if key in {"href", "xlink:href"} and value and not value.startswith("#"):
+                raise ValueError("离线源稿仅支持文档内的片段链接。")
             if key == "data-yf-poster":
                 self.poster_count += 1
             if key == "data-yf-palette" and value:
@@ -196,10 +198,13 @@ def prepare_html(
     palette_name: str | None = None,
     theme_path: Path | None = None,
     font_style: str | None = None,
+    destinations: set[Path] | None = None,
 ) -> tuple[str, str]:
     layout = LocalLayout(source.resolve().parent)
     layout.feed(GENERATED.sub("", source.read_text(encoding="utf-8-sig")))
     layout.close()
+    if destinations and destinations.intersection(layout.cache):
+        raise ValueError("导出路径不能覆盖源稿引用的素材。")
     content = "".join(layout.parts)
     if layout.poster_count != 1 or not all(tag in content for tag in ("<head>", "</head>", "</body>")):
         raise ValueError("源稿须为完整 HTML 文档，且包含一个 data-yf-poster 画布。")
@@ -281,16 +286,9 @@ class CanvasError(ValueError):
         super().__init__("画布检查未通过\n" + "\n".join(issue["message"] for issue in issues))
 
 
-def _css_rgb_to_tuple(raw: str) -> tuple[int, int, int] | None:
-    m = RGB_CSS_RE.search(raw or "")
-    if not m:
-        return None
-    return int(m.group(1)), int(m.group(2)), int(m.group(3))
-
-
 def _audit_poster_aesthetics(
     page,
-    png_bytes: bytes,
+    poster,
     size: Size,
     *,
     scale: float,
@@ -323,15 +321,26 @@ def _audit_poster_aesthetics(
             }
         }
         const fields = [];
+        const ctx = document.createElement('canvas').getContext('2d', {willReadFrequently: true});
         for (const el of poster.querySelectorAll('[data-yf-edit]')) {
             const st = getComputedStyle(el);
             const r = el.getBoundingClientRect();
             const txt = (el.innerText || '').trim();
             if (!txt) continue;
+            const range = document.createRange();
+            range.selectNodeContents(el);
+            let opacity = 1;
+            for (let node = el; node; node = node.parentElement) opacity *= Number(getComputedStyle(node).opacity);
+            ctx.clearRect(0, 0, 1, 1);
+            ctx.fillStyle = st.webkitTextFillColor || st.color;
+            ctx.fillRect(0, 0, 1, 1);
             fields.push({
                 field: el.dataset.yfEdit,
                 text: txt,
-                color: st.color,
+                opacity,
+                color: Array.from(ctx.getImageData(0, 0, 1, 1).data),
+                lines: [...range.getClientRects()].filter(b => b.width && b.height)
+                    .map(b => [b.x - box.x, b.y - box.y, b.width, b.height]),
                 fontSize: parseFloat(st.fontSize) || 16,
                 fontWeight: parseInt(st.fontWeight, 10) || 400,
                 bbox: [Math.round(r.x - box.x), Math.round(r.y - box.y), Math.round(r.width), Math.round(r.height)],
@@ -418,53 +427,49 @@ def _audit_poster_aesthetics(
                 f"素材 {img['alt'] or '图片'} 原宽 {nw}px 小于导出物理宽 {req_w}px，放大易模糊发虚。",
             )
 
-    # 4. 基于渲染 PNG 的实测像素 WCAG 文字对比度校验
-    with Image.open(BytesIO(png_bytes)) as im:
-        rgb_im = im.convert("RGB")
-        pw, ph = rgb_im.size
-        px_access = rgb_im.load()
-        for f in dom_meta["fields"]:
-            fg = _css_rgb_to_tuple(f["color"])
-            if fg is None:
-                continue
-            bx, by, bw, bh = f["bbox"]
-            if bw <= 4 or bh <= 4:
-                continue
-            x0 = max(0, min(pw - 1, round(bx * scale)))
-            y0 = max(0, min(ph - 1, round(by * scale)))
-            x1 = max(x0 + 1, min(pw - 1, round((bx + bw) * scale)))
-            y1 = max(y0 + 1, min(ph - 1, round((by + bh) * scale)))
-            # 在文字框外缘 2px 环带采样背景像素，规避字形笔画自身干扰
-            ring_x0, ring_y0 = max(0, x0 - 2), max(0, y0 - 2)
-            ring_x1, ring_y1 = min(pw - 1, x1 + 2), min(ph - 1, y1 + 2)
-            samples: list[tuple[int, int, int]] = []
-            step_x = max(1, (ring_x1 - ring_x0) // 10)
-            step_y = max(1, (ring_y1 - ring_y0) // 6)
-            for sx in range(ring_x0, ring_x1 + 1, step_x):
-                samples.append(px_access[sx, ring_y0])
-                samples.append(px_access[sx, ring_y1])
-            for sy in range(ring_y0, ring_y1 + 1, step_y):
-                samples.append(px_access[ring_x0, sy])
-                samples.append(px_access[ring_x1, sy])
+    # 隐去字形后采样文字行内背景，保留元素自己的底色和布局。
+    fields = dom_meta["fields"]
+    if fields:
+        hide = page.add_style_tag(content="[data-yf-edit]{-webkit-text-fill-color:transparent!important;text-shadow:none!important}")
+        try:
+            background = poster.screenshot(type="png", animations="disabled")
+        finally:
+            hide.evaluate("style => style.remove()")
+        with Image.open(BytesIO(background)) as im:
+            rgb = im.convert("RGB")
+        pixels = rgb.load()
+        for f in fields:
+            red, green, blue, alpha = f["color"]
+            opacity = alpha / 255 * f["opacity"]
+            samples = set()
+            for x, y, w, h in f["lines"]:
+                for row in (0.25, 0.5, 0.75):
+                    sy = max(0, min(rgb.height - 1, int((y + h * row) * scale)))
+                    for col in range(12):
+                        sx = max(0, min(rgb.width - 1, int((x + w * (col + 0.5) / 12) * scale)))
+                        samples.add(pixels[sx, sy])
             if not samples:
+                add_issue("hidden-text", f"无法定位文字 {f['field']} 的背景。", blocking=True)
                 continue
-            # 过滤与前景色极近的像素后取背景中位亮度像素算 WCAG 对比度
-            bg_candidates = [c for c in samples if abs(c[0] - fg[0]) + abs(c[1] - fg[1]) + abs(c[2] - fg[2]) > 24] or samples
-            bg_candidates.sort(key=relative_luminance)
-            bg_med = bg_candidates[len(bg_candidates) // 2]
-            cr = round(contrast_ratio(fg, bg_med), 2)
-            is_large = f["fontSize"] >= 24.0 or (f["fontSize"] >= 18.66 and f["fontWeight"] >= 700)
+
+            def ratio(bg):
+                fg = tuple(c * opacity + b * (1 - opacity) for c, b in zip((red, green, blue), bg))
+                return contrast_ratio(fg, bg)
+
+            cr = min(map(ratio, samples))
+            is_large = f["fontSize"] >= 24 or (f["fontSize"] >= 14 * 96 / 72 and f["fontWeight"] >= 700)
             min_cr = 3.0 if is_large else 4.5
             if cr < min_cr:
                 add_issue(
                     "low-contrast-text",
-                    f"文字 {f['field']} 与背景实测对比度仅 {cr}:1（低于 WCAG {min_cr}:1），请加暗晕或调高对比。",
+                    f"文字 {f['field']} 最低采样对比度 {cr:.4f}:1，低于 {min_cr}:1，请复核背景和字色。",
                     blocking=True,
                     extra={"field": f["field"], "bbox": f["bbox"], "contrast": cr, "required": min_cr},
                 )
 
     return {
         "ok": len(blocking_issues) == 0,
+        "contrast_fields": len(fields),
         "flags": sorted(flags),
         "blocking_issues": blocking_issues,
         "warnings": warnings,
@@ -556,14 +561,10 @@ def render_in_browser(
                                 "message": "画布实际尺寸与目标尺寸不符，请检查源稿的尺寸样式。",
                                 "fix_ref": "references/build.md#canvas-size"}])
         outputs = {}
-        png_for_audit: bytes | None = None
         if "png" in formats:
             outputs["png"] = poster.screenshot(type="png", animations="disabled")
-            png_for_audit = outputs["png"]
         if audit_aesthetic or strict_aesthetic:
-            if png_for_audit is None:
-                png_for_audit = poster.screenshot(type="png", animations="disabled")
-            aes = _audit_poster_aesthetics(page, png_for_audit, size, scale=dpr, academic=academic)
+            aes = _audit_poster_aesthetics(page, poster, size, scale=dpr, academic=academic)
             if report is not None:
                 report["aesthetic"] = aes
             if strict_aesthetic and aes["blocking_issues"]:
@@ -645,14 +646,17 @@ def main(argv: list[str] | None = None) -> None:
 
     out = (args.out_dir or args.source.resolve().parent / "dist").resolve()
     data = {"ok": True, "outputs": [], "issues": [], "renders": []}
-    if args.report:
-        reserved = {args.source.resolve(), *(out / f"poster-{size.label}.{kind}" for size in sizes for kind in args.formats)}
-        if args.report.resolve() in reserved:
-            parser.error("报告必须使用独立的文件路径。")
+    inputs = {path.resolve() for path in (args.source, args.theme) if path}
+    destinations = {(out / f"poster-{size.label}.{kind}").resolve() for size in sizes for kind in args.formats}
+    if inputs & destinations:
+        parser.error("导出路径不能覆盖源稿或主题。")
+    if args.report and (args.report.resolve() in inputs | destinations or args.report.suffix.lower() in MEDIA_TYPES):
+        parser.error("报告必须使用独立的文件路径。")
     current_size = None
     try:
         prepared = prepare_html(
             args.source, palette_name=args.palette, theme_path=args.theme, font_style=args.font_style,
+            destinations=destinations,
         )
         need_browser = (args.formats != ("html",)) or args.audit_aesthetic or args.strict_aesthetic
         with (nullcontext() if not need_browser else open_browser()) as browser:

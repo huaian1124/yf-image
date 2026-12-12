@@ -136,6 +136,9 @@ def audit_targets(targets: list[Path], *, out_sheet: Path | None = None) -> dict
     if not files:
         raise ValueError("未找到可审计的 PNG/JPG/WEBP 海报成品。")
 
+    sheet_path = out_sheet or (files[0].parent / "overview-aesthetic.png")
+    if sheet_path.resolve() in {p.resolve() for p in files}:
+        raise ValueError("对照图不能覆盖原图，请另选路径。")
     items = [analyze_poster_image(p) for p in files]
     warnings: list[str] = []
     for item in items:
@@ -143,7 +146,6 @@ def audit_targets(targets: list[Path], *, out_sheet: Path | None = None) -> dict
             warnings.append(
                 f"{item['file']} 灰度动态跨度仅 {item['dynamic_span']}（P99={item['p99']}, P01={item['p01']} < 110），画面偏灰易糊成一团。"
             )
-    sheet_path = out_sheet or (files[0].parent / "overview-aesthetic.png")
     render_compare_sheet(files, sheet_path, items=items)
     min_span = min(it["dynamic_span"] for it in items)
     avg_span = round(sum(it["dynamic_span"] for it in items) / len(items), 1)
@@ -166,7 +168,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--compact", action="store_true", help="输出单行紧凑 JSON 摘要")
     args = parser.parse_args(argv)
 
-    result = audit_targets(args.paths, out_sheet=args.out)
+    try:
+        result = audit_targets(args.paths, out_sheet=args.out)
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
     if args.compact:
         slim = {
             "ok": result["ok"], "count": result["count"],
