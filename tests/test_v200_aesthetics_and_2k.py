@@ -36,6 +36,58 @@ class V200AestheticsAnd2KTests(unittest.TestCase):
         )
         return self.source
 
+    def test_rebuild_preserves_user_theme_and_font(self):
+        self._draft('<span data-yf-edit="标题">原稿</span>',
+                    attrs='data-yf-palette="warm-editorial" data-yf-font="editorial-tech"')
+        theme = self.root / "theme.json"
+        theme.write_text(json.dumps({"bg":"#123456", "ink":"#fcfcfc", "accent":"#abc",
+                                     "polarity":"dark", "font_style":"literary",
+                                     "palette_source":"PRIVATE-FILE.jpg"}), encoding="utf-8")
+        html = build_html(self.source, parse_size("400x500"), theme_path=theme)
+        self.assertNotIn("PRIVATE-FILE", html)
+        self.assertIn(palette.FONT_PRESETS["literary"]["display"], html)
+        theme.unlink()
+        self.source.write_text(html.replace("原稿", "新标题"), encoding="utf-8")
+        again = build_html(self.source, parse_size("450x600"))
+        self.assertIn("新标题", again)
+        self.assertIn("--bg:#123456;", again)
+        self.assertIn(palette.FONT_PRESETS["literary"]["display"], again)
+        self.assertIn("--yf-width:450px", again)
+        self.assertEqual(again.count('name="yf-image-theme"'), 1)
+        self.source.write_text(again.replace("#123456", "red;display:none"), encoding="utf-8")
+        with self.assertRaises(ValueError):
+            build_html(self.source, parse_size("400x500"))
+        self.source.write_text(again, encoding="utf-8")
+        changed = build_html(self.source, parse_size("400x500"), palette_name="ink-studio", font_style="academic")
+        self.assertIn("--bg:#151311;", changed)
+        self.assertNotIn("--bg:#123456;", changed)
+        self.source.write_text(changed, encoding="utf-8")
+        rebuilt = build_html(self.source, parse_size("400x500"))
+        self.assertIn("--bg:#151311;", rebuilt)
+        self.assertIn(palette.FONT_PRESETS["academic"]["display"], rebuilt)
+        self.assertEqual(rebuilt.count('id="yf-image-editor"'), 1)
+
+    def test_browser_saved_html_keeps_palette_after_edit(self):
+        self._draft('<h1 data-yf-edit="标题">原标题</h1>', 'main{background:var(--bg)}')
+        size = parse_size("480x600")
+        html = build_html(self.source, size, palette_name="celadon-craft", font_style="poster-bold")
+        saved = self.root / "edited.html"
+        with poster.open_browser() as browser:
+            page = browser.new_page(offline=True)
+            page.set_content(html)
+            page.locator("[data-yf-toggle]").click(timeout=4000)
+            page.locator("[data-yf-edit]").fill("修改后的标题")
+            with page.expect_download(timeout=4000) as download:
+                page.locator("[data-yf-save]").click()
+            download.value.save_as(saved)
+            before = page.locator("main").evaluate("el => getComputedStyle(el).backgroundColor")
+            rebuilt = build_html(saved, size)
+            page.set_content(rebuilt)
+            self.assertEqual(page.locator("[data-yf-edit]").inner_text(), "修改后的标题")
+            self.assertEqual(page.locator("main").evaluate("el => getComputedStyle(el).backgroundColor"), before)
+            self.assertIn(palette.FONT_PRESETS["poster-bold"]["display"], rebuilt)
+            self.assertEqual(page.locator("[data-yf-toggle]").get_attribute("aria-pressed"), "false")
+
     def test_theme_accepts_colors_only(self):
         theme = self.root / "theme.json"
         for raw in ([], {"ink": "red;display:none"}, {"bg": 123}, {"palette": []},

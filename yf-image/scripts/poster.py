@@ -107,6 +107,7 @@ class LocalLayout(HTMLParser):
         self.in_style = False
         self.declared_palette: str | None = None
         self.declared_font: str | None = None
+        self.saved_theme: str | None = None
 
     def embed(self, raw: str) -> str:
         value = raw.strip()
@@ -145,6 +146,13 @@ class LocalLayout(HTMLParser):
     def add_tag(self, tag, attrs, closing=""):
         if tag in BLOCKED_TAGS:
             raise ValueError(f"请从源稿移除 <{tag}>，保留静态 HTML 和内联 CSS。")
+        if tag == "meta":
+            metadata = dict(attrs)
+            if metadata.get("name") == "yf-image-theme":
+                if self.saved_theme is not None or not metadata.get("content"):
+                    raise ValueError("改稿的主题记录重复或缺少内容。")
+                self.saved_theme = metadata["content"]
+                return
         markup = []
         for key, value in attrs:
             if key in {"srcset", "http-equiv", "srcdoc", "background"} or key.startswith("on"):
@@ -210,11 +218,16 @@ def prepare_html(
         raise ValueError("源稿须为完整 HTML 文档，且包含一个 data-yf-poster 画布。")
 
     theme = resolve_theme(
-        palette_name=palette_name or layout.declared_palette,
-        theme_path=theme_path,
-        font_style=font_style or layout.declared_font,
+        palette_name=palette_name, theme_path=theme_path, font_style=font_style,
+        saved_theme=layout.saved_theme, default_palette=layout.declared_palette, default_font=layout.declared_font,
     )
     base_css = build_base_css_tokens(theme)
+    settings = ""
+    if theme and (palette_name or theme_path or font_style or layout.saved_theme):
+        # 只保留重建所需的已验证令牌，避免带出原素材路径和主题里的附加字段。
+        tokens = {key: theme[key] for key in ("bg", "ink", "accent", "polarity", "font_style")}
+        payload = escape(json.dumps(tokens, separators=(",", ":")), quote=True)
+        settings = f'<meta name="yf-image-theme" content="{payload}">'
 
     editor = (ASSETS / "editor.html").read_text(encoding="utf-8").strip()
     script = editor.split("<script>", 1)[1].split("</script>", 1)[0]
@@ -231,7 +244,7 @@ def prepare_html(
     prefix, _, rest = content.partition("<head>")
     suffix = (
         f"body{{margin:0}}[data-yf-poster]{{box-sizing:border-box;width:var(--yf-width);height:var(--yf-height)}}"
-        f"{base_css}</style><!-- /yf-image:head -->" + rest.rsplit("</body>", 1)[0]
+        f"{base_css}</style><!-- /yf-image:head -->{settings}" + rest.rsplit("</body>", 1)[0]
         + f"\n<!-- yf-image:editor -->\n{editor}\n<!-- /yf-image:editor -->\n</body></html>\n"
     )
     return prefix + "<head>" + head, suffix

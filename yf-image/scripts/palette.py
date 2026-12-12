@@ -255,11 +255,14 @@ def resolve_theme(
     palette_name: str | None = None,
     theme_path: Path | None = None,
     font_style: str | None = None,
+    saved_theme: str | None = None,
+    default_palette: str | None = None,
+    default_font: str | None = None,
 ) -> dict[str, Any] | None:
     """解析预设色板或外部 theme.json，返回完整令牌字典（未指定则返回 None 保零入侵）。"""
     raw: dict[str, Any] = {}
-    if theme_path is not None:
-        raw = json.loads(theme_path.read_text(encoding="utf-8-sig"))
+    if theme_path is not None or saved_theme is not None:
+        raw = json.loads(theme_path.read_text(encoding="utf-8-sig") if theme_path is not None else saved_theme)
         if not isinstance(raw, dict):
             raise ValueError("主题须为 JSON 对象。")
         for key in ("bg", "ink", "accent"):
@@ -270,10 +273,14 @@ def resolve_theme(
                 raw[key] = "#" + value.strip().lstrip("#")
         if not isinstance(raw.get("palette", ""), str) or raw.get("polarity", "light") not in ("light", "dark"):
             raise ValueError("主题 palette 须为预设名，polarity 须为 light 或 dark。")
-    chosen_pal = (palette_name or raw.get("palette") or "").strip().lower()
+    if palette_name and theme_path is None:
+        # 换色板时清除改稿内的旧色值，保留单独选择的字体。
+        default_font = raw.get("font_style") or default_font
+        raw = {}
+    chosen_pal = (palette_name or raw.get("palette") or default_palette or "").strip().lower()
     if chosen_pal and chosen_pal not in CURATED_PALETTES:
         raise ValueError(f"未知策展色板 {chosen_pal!r}，可选：{', '.join(CURATED_PALETTES)}")
-    if not chosen_pal and not raw and not font_style:
+    if not chosen_pal and not raw and not font_style and not default_font:
         return None
     preset = CURATED_PALETTES.get(chosen_pal, {})
     polarity = str(raw.get("polarity") or preset.get("polarity") or "light")
@@ -281,7 +288,7 @@ def resolve_theme(
     ink = raw.get("ink") or preset.get("ink")
     accent = str(raw.get("accent") or preset.get("accent") or "#B84A27")
     pal = build_poster_palette(accent, polarity, bg_hex=bg, ink_hex=ink)
-    fs_key = str(font_style or raw.get("font_style") or "editorial-tech").strip().lower()
+    fs_key = str(font_style or raw.get("font_style") or default_font or "editorial-tech").strip().lower()
     if fs_key not in FONT_PRESETS:
         raise ValueError(f"未知字体预设 {fs_key!r}，可选：{', '.join(FONT_PRESETS)}")
     pal["font_style"] = fs_key

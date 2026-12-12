@@ -1,8 +1,10 @@
-# yf-image v2.0.1
+# yf-image v2.1.0
 
 制作可改字的活动海报、商品宣传图、社媒封面与学术海报。支持参考图抽色、七套预设、多尺寸 HTML、PNG、JPG、PDF 和分层 PSD。已有 PNG/JPG 可单独抠图、分层并导出可编辑蒙版。
 
-本次修复源稿、素材与输出重名时的覆盖风险，校验外部主题色，限制离线链接。对比度检查改为临时隐藏字形后采样行内背景，计入文字透明度，使用未舍入的比值判定。只覆盖带 `data-yf-edit` 的文字，复杂背景仍需人工复核。[检查方法与限制](yf-image/references/build.md#low-contrast-text)
+v2.1.0 支持离线改字后保留命令行选定的配色和字体。把浏览器下载的 HTML 交给另一台电脑，改变尺寸也无需携带原始 theme.json。只保存渲染需要的设置，字体文件仍须可用。[改稿和覆盖顺序](yf-image/references/build.md)
+
+v2.0.1 修复源稿、素材与输出重名时的覆盖风险，校验外部主题色，限制离线链接。对比度检查改为临时隐藏字形后采样行内背景，计入文字透明度，使用未舍入的比值判定。只覆盖带 `data-yf-edit` 的文字，复杂背景仍需人工复核。[检查方法与限制](yf-image/references/build.md#low-contrast-text)
 
 **[下载技能安装包](https://github.com/huaian1124/yf-image/releases/latest/download/yf-image.zip)** · [海报制作演示](https://github.com/huaian1124/yf-image/releases/download/v1.0.0/yf-image-demo.zip) · [PNG/JPG 分层与蒙版演示](https://github.com/huaian1124/yf-image/releases/download/v1.6.0/yf-image-psd-demo.zip) · [版本发布说明](https://github.com/huaian1124/yf-image/releases/latest)
 
